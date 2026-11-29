@@ -1,0 +1,22 @@
+# Node
+node_modules/
+dist/
+server/uploads/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Env
+.env
+.env.local
+server/.env
+ai-service/.env
+client/.env
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
