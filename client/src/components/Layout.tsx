@@ -5,9 +5,12 @@ import {
   CalendarClock,
   LogOut,
   MessageSquareText,
+  Moon,
   Sparkles,
+  Sun,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
+import { useTheme } from '@/context/ThemeContext';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -20,6 +23,7 @@ const navItems = [
 
 export function Layout() {
   const { user, logout } = useAuth();
+  const { theme, toggleTheme } = useTheme();
   const { pathname } = useLocation();
 
   return (
@@ -61,9 +65,24 @@ export function Layout() {
             <p className="text-sm font-medium truncate">{user?.name}</p>
             <p className="text-xs text-muted-foreground truncate">{user?.email}</p>
           </div>
-          <Button variant="ghost" size="icon" onClick={logout} title="Sign out">
-            <LogOut className="h-4 w-4 text-muted-foreground" />
-          </Button>
+          <div className="flex items-center gap-1 shrink-0">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={toggleTheme}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            >
+              {theme === 'dark' ? (
+                <Sun className="h-4 w-4 text-muted-foreground" />
+              ) : (
+                <Moon className="h-4 w-4 text-muted-foreground" />
+              )}
+            </Button>
+            <Button variant="ghost" size="icon" onClick={logout} title="Sign out">
+              <LogOut className="h-4 w-4 text-muted-foreground" />
+            </Button>
+          </div>
         </div>
       </aside>
 

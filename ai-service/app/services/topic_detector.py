@@ -1,7 +1,6 @@
 from pydantic import BaseModel, Field
 from langchain_core.prompts import ChatPromptTemplate
-from app.config import settings
-from app.services.llm import invoke_with_fallback
+from app.services.llm import invoke_with_fallback, is_llm_configured
 from app.services.pdf_parser import PageChunk, PageText
 
 
@@ -71,8 +70,8 @@ def detect_topics_from_pages(
     pages: list[PageText],
     chunks: list[PageChunk],
 ) -> list[dict]:
-    """Use LangChain + Gemini structured output to infer topic boundaries from page previews."""
-    if total_pages <= 1 or not settings.gemini_api_key:
+    """Use LangChain + configured LLM provider structured output to infer topic boundaries."""
+    if total_pages <= 1 or not is_llm_configured():
         return normalize_topics([], total_pages, chunks)
 
     # Compact per-page digest so large PDFs fit comfortably in a single Gemini call

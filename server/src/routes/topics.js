@@ -25,9 +25,62 @@ function serializeTopic(row) {
   };
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function escapeLikePattern(value) {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
+function parsePositiveInt(raw, fallback) {
+  const parsed = Number.parseInt(String(raw ?? ''), 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback;
+}
+
 router.get(
   '/subject/:subjectId',
   asyncHandler(async (req, res) => {
+    const search = String(req.query.search || '').trim();
+    const documentId = String(req.query.documentId || '').trim();
+    const fileName = String(req.query.fileName || '').trim();
+    const requestedPage = parsePositiveInt(req.query.page, 1);
+    const limit = Math.min(50, Math.max(1, parsePositiveInt(req.query.limit, 10)));
+
+    if (documentId && !UUID_REGEX.test(documentId)) {
+      throw httpError(400, 'Invalid documentId filter.');
+    }
+
+    const conditions = ['t.subject_id = $1', 'd.user_id = $2'];
+    const params = [req.params.subjectId, req.user.id];
+
+    if (search) {
+      params.push(`%${escapeLikePattern(search)}%`);
+      conditions.push(`t.title ILIKE $${params.length} ESCAPE '\\'`);
+    }
+    if (documentId) {
+      params.push(documentId);
+      conditions.push(`t.document_id = $${params.length}::uuid`);
+    }
+    if (fileName) {
+      params.push(`%${escapeLikePattern(fileName)}%`);
+      conditions.push(`d.filename ILIKE $${params.length} ESCAPE '\\'`);
+    }
+
+    const whereClause = conditions.join(' AND ');
+
+    const countRes = await query(
+      `SELECT COUNT(*)::int AS total
+       FROM topics t
+       JOIN documents d ON d.id = t.document_id
+       WHERE ${whereClause}`,
+      params
+    );
+
+    const total = countRes.rows[0]?.total ?? 0;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(requestedPage, totalPages);
+    const offset = (page - 1) * limit;
+
+    const dataParams = [...params, limit, offset];
     const { rows } = await query(
       `SELECT t.*,
               d.filename AS document_name,
@@ -38,11 +91,21 @@ router.get(
        FROM topics t
        JOIN documents d ON d.id = t.document_id
        LEFT JOIN user_topic_progress p ON p.topic_id = t.id AND p.user_id = $2
-       WHERE t.subject_id = $1 AND d.user_id = $2
-       ORDER BY d.created_at DESC, t.page_start ASC`,
-      [req.params.subjectId, req.user.id]
+       WHERE ${whereClause}
+       ORDER BY d.created_at DESC, t.page_start ASC
+       LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
+      dataParams
     );
-    res.json({ topics: rows.map(serializeTopic) });
+
+    res.json({
+      topics: rows.map(serializeTopic),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages,
+      },
+    });
   })
 );
 

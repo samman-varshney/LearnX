@@ -3,6 +3,7 @@ from pydantic import BaseModel
 from app.config import settings
 from app.db import get_db_conn
 from app.services.ingest import ingest_pdf_document
+from app.services.llm import get_llm_provider
 
 app = FastAPI(title="LearnX AI Service", version="1.0.0")
 
@@ -33,9 +34,22 @@ def health():
         except Exception:
             db_ok = False
 
+    llm_configured = False
+    llm_provider_name = settings.llm_provider
+    try:
+        provider = get_llm_provider()
+        llm_configured = provider.is_configured()
+        llm_provider_name = provider.provider_name
+    except ValueError:
+        llm_configured = False
+
     return {
         "ok": True,
         "database": "connected" if db_ok else "unconfigured_or_unreachable",
+        "llmConfigured": llm_configured,
+        "llmProvider": llm_provider_name,
+        "llmModel": settings.llm_model,
+        "embeddingProvider": settings.embedding_provider,
         "geminiConfigured": bool(settings.gemini_api_key),
     }
 

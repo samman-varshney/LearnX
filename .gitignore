@@ -20,3 +20,5 @@ client/.env
 *.log
 .DS_Store
 Thumbs.db
+
+./LearnX_Plan_and_PRD.md

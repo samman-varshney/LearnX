@@ -173,6 +173,60 @@ router.get(
   })
 );
 
+router.post(
+  '/:id/retry',
+  asyncHandler(async (req, res) => {
+    const updatedDoc = await withTransaction(async (client) => {
+      const { rows } = await client.query(
+        `SELECT *
+         FROM documents
+         WHERE id = $1 AND user_id = $2
+         FOR UPDATE`,
+        [req.params.id, req.user.id]
+      );
+
+      if (rows.length === 0) {
+        throw httpError(404, 'Document not found.');
+      }
+
+      const doc = rows[0];
+      if (doc.status !== 'failed') {
+        throw httpError(400, 'Only failed documents can be retried.');
+      }
+      if (!doc.storage_path || !doc.storage_path.startsWith('http')) {
+        throw httpError(
+          400,
+          'Uploaded PDF URL is unavailable for retry. Please delete and re-upload the file.'
+        );
+      }
+
+      await client.query('DELETE FROM topics WHERE document_id = $1', [doc.id]);
+      await client.query('DELETE FROM document_chunks WHERE document_id = $1', [doc.id]);
+
+      const updated = await client.query(
+        `UPDATE documents
+         SET status = 'processing', error_message = NULL
+         WHERE id = $1
+         RETURNING *`,
+        [doc.id]
+      );
+      return updated.rows[0];
+    });
+
+    setImmediate(() => {
+      runAsyncIngestion({
+        userId: req.user.id,
+        subjectId: updatedDoc.subject_id,
+        documentId: updatedDoc.id,
+        filename: updatedDoc.filename,
+        fileUrl: updatedDoc.storage_path,
+      });
+    });
+
+    res.status(202).json({ document: serializeDocument(updatedDoc) });
+  })
+);
+
 router.delete(
   '/:id',
   asyncHandler(async (req, res) => {

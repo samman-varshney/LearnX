@@ -82,3 +82,15 @@ export interface TopicChunk {
   chunkIndex: number;
   content: string;
 }
+
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface PaginatedTopicsResponse {
+  topics: Topic[];
+  pagination: PaginationMeta;
+}

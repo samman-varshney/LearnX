@@ -129,7 +129,7 @@ export function SubjectsPage() {
       </div>
 
       {error && (
-        <div className="rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">
+        <div className="rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700 dark:border-red-900/70 dark:bg-red-950/60 dark:text-red-300">
           {error}
         </div>
       )}
@@ -162,7 +162,7 @@ export function SubjectsPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {subjects.map((subj) => (
             <Link key={subj.id} to={`/subjects/${subj.id}`} className="group block">
-              <Card className="transition-colors group-hover:border-zinc-400 h-full">
+              <Card className="transition-colors group-hover:border-zinc-400 dark:group-hover:border-zinc-700 h-full">
                 <CardHeader className="flex-row items-start justify-between space-y-0">
                   <div className="space-y-1 min-w-0 pr-2">
                     <CardTitle className="truncate">{subj.title}</CardTitle>
