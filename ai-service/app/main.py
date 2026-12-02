@@ -1,9 +1,11 @@
 from fastapi import Depends, FastAPI, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from app.config import get_provider_readiness, settings
 from app.db import get_db_conn
 from app.services.ingest import ingest_pdf_document
 from app.services.llm import get_llm_provider
+from app.services.quiz_generator import generate_quiz_questions
+from app.services.rag_tutor import answer_tutor_query
 from app.services.runtime_config import get_runtime_settings
 
 app = FastAPI(title="LearnX AI Service", version="1.0.0")
@@ -21,6 +23,36 @@ class IngestRequest(BaseModel):
     document_name: str
     file_url: str | None = None
     file_path: str | None = None
+
+
+class QuizTarget(BaseModel):
+    topic_id: str
+    topic_title: str = "Selected Topic"
+    document_id: str
+    page_start: int = Field(ge=1)
+    page_end: int = Field(ge=1)
+    question_count: int = Field(ge=1, le=15)
+
+
+class QuizGenerateRequest(BaseModel):
+    user_id: str
+    subject_id: str
+    targets: list[QuizTarget]
+
+
+class TutorHistoryItem(BaseModel):
+    role: str
+    content: str
+
+
+class TutorQueryRequest(BaseModel):
+    user_id: str
+    subject_id: str
+    query: str
+    document_id: str | None = None
+    page_start: int | None = None
+    page_end: int | None = None
+    history: list[TutorHistoryItem] = []
 
 
 @app.get("/health")
@@ -75,3 +107,35 @@ def ingest_endpoint(payload: IngestRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Ingestion error: {exc}") from exc
+
+
+@app.post("/api/ai/quiz/generate", dependencies=[Depends(verify_service_key)])
+def quiz_generate_endpoint(payload: QuizGenerateRequest):
+    try:
+        return generate_quiz_questions(
+            user_id=payload.user_id,
+            subject_id=payload.subject_id,
+            targets=[t.model_dump() for t in payload.targets],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Quiz generation error: {exc}") from exc
+
+
+@app.post("/api/ai/tutor/query", dependencies=[Depends(verify_service_key)])
+def tutor_query_endpoint(payload: TutorQueryRequest):
+    try:
+        return answer_tutor_query(
+            user_id=payload.user_id,
+            subject_id=payload.subject_id,
+            query_text=payload.query,
+            document_id=payload.document_id,
+            page_start=payload.page_start,
+            page_end=payload.page_end,
+            history=[h.model_dump() for h in payload.history],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Tutor query error: {exc}") from exc

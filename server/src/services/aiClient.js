@@ -17,7 +17,9 @@ async function callAiService(endpoint, body, timeoutMs = 180000) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       const detail = data?.detail || data?.error || `AI service returned ${response.status}`;
-      throw new Error(detail);
+      const err = new Error(detail);
+      err.status = response.status >= 400 && response.status < 500 ? 400 : 502;
+      throw err;
     }
     return data;
   } finally {
@@ -32,6 +34,34 @@ export async function ingestDocumentWithAi({ userId, subjectId, documentId, docu
     document_id: documentId,
     document_name: documentName,
     file_url: fileUrl,
+  });
+}
+
+export async function generateQuizWithAi({ userId, subjectId, targets }) {
+  return callAiService('/api/ai/quiz/generate', {
+    user_id: userId,
+    subject_id: subjectId,
+    targets,
+  });
+}
+
+export async function queryTutorWithAi({
+  userId,
+  subjectId,
+  query,
+  documentId = null,
+  pageStart = null,
+  pageEnd = null,
+  history = [],
+}) {
+  return callAiService('/api/ai/tutor/query', {
+    user_id: userId,
+    subject_id: subjectId,
+    query,
+    document_id: documentId,
+    page_start: pageStart,
+    page_end: pageEnd,
+    history,
   });
 }
 

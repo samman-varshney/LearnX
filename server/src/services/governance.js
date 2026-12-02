@@ -82,17 +82,31 @@ export function serializeAiConfig(row) {
   };
 }
 
+const AI_CONFIG_CACHE_TTL_MS = 15_000;
+let aiConfigCache = { value: null, expiresAt: 0 };
+
+export function invalidateAiConfigCache() {
+  aiConfigCache = { value: null, expiresAt: 0 };
+}
+
 export async function getAiConfig() {
+  if (aiConfigCache.value && Date.now() < aiConfigCache.expiresAt) {
+    return aiConfigCache.value;
+  }
   const { rows } = await query('SELECT * FROM system_ai_config WHERE id = 1');
+  let serialized;
   if (rows.length === 0) {
     const inserted = await query(
       `INSERT INTO system_ai_config (id) VALUES (1)
        ON CONFLICT (id) DO UPDATE SET id = 1
        RETURNING *`
     );
-    return serializeAiConfig(inserted.rows[0]);
+    serialized = serializeAiConfig(inserted.rows[0]);
+  } else {
+    serialized = serializeAiConfig(rows[0]);
   }
-  return serializeAiConfig(rows[0]);
+  aiConfigCache = { value: serialized, expiresAt: Date.now() + AI_CONFIG_CACHE_TTL_MS };
+  return serialized;
 }
 
 function parsePositiveLimit(raw, fieldLabel) {
@@ -162,7 +176,9 @@ export async function updateAiConfig(body, adminUserId) {
     ]
   );
 
-  return serializeAiConfig(rows[0]);
+  const serialized = serializeAiConfig(rows[0]);
+  aiConfigCache = { value: serialized, expiresAt: Date.now() + AI_CONFIG_CACHE_TTL_MS };
+  return serialized;
 }
 
 export async function getDailyUsageCount(userId, action) {

@@ -10,6 +10,8 @@ import adminRoutes from './routes/admin.js';
 import subjectRoutes from './routes/subjects.js';
 import documentRoutes from './routes/documents.js';
 import topicRoutes from './routes/topics.js';
+import quizRoutes from './routes/quizzes.js';
+import tutorRoutes from './routes/tutor.js';
 
 export function createApp() {
   const app = express();
@@ -40,6 +42,8 @@ export function createApp() {
   app.use('/api/subjects', subjectRoutes);
   app.use('/api/documents', documentRoutes);
   app.use('/api/topics', topicRoutes);
+  app.use('/api/quizzes', quizRoutes);
+  app.use('/api/tutor', tutorRoutes);
 
   app.use((err, _req, res, _next) => {
     const status = err.status || 500;

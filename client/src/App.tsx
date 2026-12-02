@@ -6,6 +6,8 @@ import { Layout } from '@/components/Layout';
 import { AuthPage } from '@/pages/AuthPage';
 import { SubjectsPage } from '@/pages/SubjectsPage';
 import { SubjectWorkspacePage } from '@/pages/SubjectWorkspacePage';
+import { QuizPage } from '@/pages/QuizPage';
+import { TutorPage } from '@/pages/TutorPage';
 import { PhasePlaceholderPage } from '@/pages/PhasePlaceholderPage';
 import { AdminPage } from '@/pages/AdminPage';
 
@@ -46,6 +48,26 @@ export function App() {
           <Routes>
             <Route path="/auth" element={<AuthPage />} />
             <Route
+              path="/quiz/:quizId"
+              element={
+                <ProtectedRoute>
+                  <StudentRoute>
+                    <QuizPage />
+                  </StudentRoute>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/quiz/attempt/:attemptId"
+              element={
+                <ProtectedRoute>
+                  <StudentRoute>
+                    <QuizPage />
+                  </StudentRoute>
+                </ProtectedRoute>
+              }
+            />
+            <Route
               element={
                 <ProtectedRoute>
                   <Layout />
@@ -80,11 +102,7 @@ export function App() {
                 path="/tutor"
                 element={
                   <StudentRoute>
-                    <PhasePlaceholderPage
-                      title="Grounded AI Tutor"
-                      phase="Phase 3"
-                      description="LangChain RAG chat strictly grounded in your uploaded PDFs with clickable source section citations."
-                    />
+                    <TutorPage />
                   </StudentRoute>
                 }
               />

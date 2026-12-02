@@ -1,14 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Check,
   ChevronLeft,
   ChevronRight,
+  Eye,
   FileText,
   GitMerge,
+  History,
   Loader2,
+  Maximize2,
+  MessageSquareText,
+  MoreVertical,
   Pencil,
+  Play,
   RotateCcw,
   Search,
   Trash2,
@@ -17,9 +23,15 @@ import {
 } from 'lucide-react';
 import {
   apiRequest,
+  cachedApiRequest,
+  getCachedApiData,
   getStoredToken,
+  invalidateApiCache,
   type PaginatedTopicsResponse,
   type PaginationMeta,
+  type QuizData,
+  type QuizHistoryItem,
+  type QuotaInfo,
   type StudyDocument,
   type Subject,
   type Topic,
@@ -41,11 +53,23 @@ import { Label } from '@/components/ui/label';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50] as const;
+const QUIZ_LENGTH_OPTIONS = [5, 10, 15] as const;
 
 export function SubjectWorkspacePage() {
   const { subjectId } = useParams<{ subjectId: string }>();
-  const [subject, setSubject] = useState<Subject | null>(null);
-  const [documents, setDocuments] = useState<StudyDocument[]>([]);
+  const navigate = useNavigate();
+  const cachedSubj = subjectId
+    ? getCachedApiData<{ subject: Subject }>(`/api/subjects/${subjectId}`, 60000)
+    : null;
+  const cachedDocs = subjectId
+    ? getCachedApiData<{ documents: StudyDocument[] }>(
+        `/api/documents/subject/${subjectId}`,
+        60000
+      )
+    : null;
+
+  const [subject, setSubject] = useState<Subject | null>(cachedSubj?.subject ?? null);
+  const [documents, setDocuments] = useState<StudyDocument[]>(cachedDocs?.documents ?? []);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [pagination, setPagination] = useState<PaginationMeta>({
     page: 1,
@@ -54,7 +78,7 @@ export function SubjectWorkspacePage() {
     totalPages: 1,
   });
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!(cachedSubj && cachedDocs));
   const [topicsLoading, setTopicsLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [retryingDocIds, setRetryingDocIds] = useState<string[]>([]);
@@ -83,7 +107,33 @@ export function SubjectWorkspacePage() {
   const [previewChunks, setPreviewChunks] = useState<TopicChunk[]>([]);
   const [previewLoading, setPreviewLoading] = useState(false);
 
+  // Topic quiz dialog & quiz history sheet
+  const [quizTopic, setQuizTopic] = useState<Topic | null>(null);
+  const [quizLength, setQuizLength] = useState<5 | 10 | 15>(5);
+  const [generatingQuiz, setGeneratingQuiz] = useState(false);
+  const [quizError, setQuizError] = useState<string | null>(null);
+  const [quizQuota, setQuizQuota] = useState<QuotaInfo | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [recentAttempts, setRecentAttempts] = useState<QuizHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [openMenuTopicId, setOpenMenuTopicId] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Close topic 3-dot menu on outside click or Escape
+  useEffect(() => {
+    if (!openMenuTopicId) return;
+    const close = () => setOpenMenuTopicId(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenuTopicId]);
 
   // Debounce search input before hitting the server
   useEffect(() => {
@@ -108,10 +158,9 @@ export function SubjectWorkspacePage() {
     setSelectedTopicsMap({});
   }, [subjectId]);
 
-  const fetchTopics = useCallback(async () => {
-    if (!subjectId) return;
-    setTopicsLoading(true);
-    try {
+  const fetchTopics = useCallback(
+    async (forceRefresh = false) => {
+      if (!subjectId) return;
       const params = new URLSearchParams({
         page: String(page),
         limit: String(limit),
@@ -119,43 +168,65 @@ export function SubjectWorkspacePage() {
       if (debouncedSearch) params.set('search', debouncedSearch);
       if (selectedDocId) params.set('documentId', selectedDocId);
 
-      const topicRes = await apiRequest<PaginatedTopicsResponse>(
-        `/api/topics/subject/${subjectId}?${params.toString()}`
-      );
-      setTopics(topicRes.topics);
-      setPagination(topicRes.pagination);
-      if (topicRes.pagination.page !== page) {
-        setPage(topicRes.pagination.page);
+      const url = `/api/topics/subject/${subjectId}?${params.toString()}`;
+      const cached = !forceRefresh
+        ? getCachedApiData<PaginatedTopicsResponse>(url, 60000)
+        : null;
+      if (cached) {
+        setTopics(cached.topics);
+        setPagination(cached.pagination);
+      } else {
+        setTopicsLoading(true);
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load topics');
-    } finally {
-      setTopicsLoading(false);
-    }
-  }, [subjectId, page, limit, debouncedSearch, selectedDocId]);
 
-  const loadWorkspaceMeta = useCallback(async () => {
-    if (!subjectId) return;
-    try {
-      const [subjRes, docRes] = await Promise.all([
-        apiRequest<{ subject: Subject }>(`/api/subjects/${subjectId}`),
-        apiRequest<{ documents: StudyDocument[] }>(`/api/documents/subject/${subjectId}`),
-      ]);
-      setSubject(subjRes.subject);
-      setDocuments(docRes.documents);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load workspace');
-    } finally {
-      setLoading(false);
-    }
-  }, [subjectId]);
+      try {
+        const topicRes = await cachedApiRequest<PaginatedTopicsResponse>(url, {
+          forceRefresh: forceRefresh || Boolean(cached),
+        });
+        setTopics(topicRes.topics);
+        setPagination(topicRes.pagination);
+        if (topicRes.pagination.page !== page) {
+          setPage(topicRes.pagination.page);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load topics');
+      } finally {
+        setTopicsLoading(false);
+      }
+    },
+    [subjectId, page, limit, debouncedSearch, selectedDocId]
+  );
+
+  const loadWorkspaceMeta = useCallback(
+    async (forceRefresh = false) => {
+      if (!subjectId) return;
+      try {
+        const [subjRes, docRes] = await Promise.all([
+          cachedApiRequest<{ subject: Subject }>(`/api/subjects/${subjectId}`, {
+            forceRefresh,
+          }),
+          cachedApiRequest<{ documents: StudyDocument[] }>(
+            `/api/documents/subject/${subjectId}`,
+            { forceRefresh }
+          ),
+        ]);
+        setSubject(subjRes.subject);
+        setDocuments(docRes.documents);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load workspace');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [subjectId]
+  );
 
   const loadAll = useCallback(async () => {
-    await Promise.all([loadWorkspaceMeta(), fetchTopics()]);
+    await Promise.all([loadWorkspaceMeta(true), fetchTopics(true)]);
   }, [loadWorkspaceMeta, fetchTopics]);
 
   useEffect(() => {
-    loadWorkspaceMeta();
+    loadWorkspaceMeta(Boolean(cachedSubj && cachedDocs));
   }, [loadWorkspaceMeta]);
 
   useEffect(() => {
@@ -207,6 +278,8 @@ export function SubjectWorkspacePage() {
       if (!res.ok) {
         throw new Error(data.error || 'PDF upload failed');
       }
+      invalidateApiCache(`/api/documents/subject/${subjectId}`);
+      invalidateApiCache(`/api/subjects/${subjectId}`);
       setDocuments((prev) => [data.document, ...prev]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to upload PDF');
@@ -235,6 +308,7 @@ export function SubjectWorkspacePage() {
       const res = await apiRequest<{ document: StudyDocument }>(`/api/documents/${docId}/retry`, {
         method: 'POST',
       });
+      invalidateApiCache(`/api/documents/subject/${subjectId}`);
       setDocuments((prev) => prev.map((d) => (d.id === docId ? res.document : d)));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to retry document processing');
@@ -246,6 +320,9 @@ export function SubjectWorkspacePage() {
   async function handleDeleteDoc(docId: string) {
     try {
       await apiRequest(`/api/documents/${docId}`, { method: 'DELETE' });
+      invalidateApiCache('/api/subjects');
+      invalidateApiCache(`/api/documents/subject/${subjectId}`);
+      invalidateApiCache(`/api/topics/subject/${subjectId}`);
       setDocuments((prev) => prev.filter((d) => d.id !== docId));
       setSelectedTopicsMap((prev) => {
         const next: Record<string, Topic> = {};
@@ -272,6 +349,7 @@ export function SubjectWorkspacePage() {
         method: 'PATCH',
         body: JSON.stringify({ title: nextTitle }),
       });
+      invalidateApiCache(`/api/topics/subject/${subjectId}`);
       setTopics((prev) =>
         prev.map((t) => (t.id === topicId ? { ...t, title: nextTitle } : t))
       );
@@ -310,6 +388,8 @@ export function SubjectWorkspacePage() {
         method: 'POST',
         body: JSON.stringify({ topicIds: selectedIds, title: mergeTitle.trim() }),
       });
+      invalidateApiCache(`/api/topics/subject/${subjectId}`);
+      invalidateApiCache(`/api/subjects/${subjectId}`);
       setSelectedTopicsMap({});
       setMergeTitle('');
       setMergeOpen(false);
@@ -332,6 +412,64 @@ export function SubjectWorkspacePage() {
       setError(err instanceof Error ? err.message : 'Failed to load chunks');
     } finally {
       setPreviewLoading(false);
+    }
+  }
+
+  async function loadQuizMeta() {
+    if (!subjectId) return;
+    setHistoryLoading(true);
+    try {
+      const res = await apiRequest<{ recentAttempts: QuizHistoryItem[]; quota: QuotaInfo }>(
+        `/api/quizzes/subject/${subjectId}`
+      );
+      setRecentAttempts(res.recentAttempts);
+      setQuizQuota(res.quota);
+    } catch {
+      // non-fatal
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  function openQuizDialog(topic: Topic) {
+    setQuizTopic(topic);
+    setQuizLength(5);
+    setQuizError(null);
+    loadQuizMeta();
+  }
+
+  async function handleStartTopicQuiz(e: React.FormEvent) {
+    e.preventDefault();
+    if (!quizTopic || generatingQuiz) return;
+
+    // Trigger browser fullscreen synchronously inside user click gesture
+    if (typeof document !== 'undefined' && !document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    }
+
+    setGeneratingQuiz(true);
+    setQuizError(null);
+    try {
+      const res = await apiRequest<{ quiz: QuizData; quota: QuotaInfo }>(
+        '/api/quizzes/generate',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            topicId: quizTopic.id,
+            questionCount: quizLength,
+          }),
+        }
+      );
+      setQuizQuota(res.quota);
+      setQuizTopic(null);
+      navigate(`/quiz/${res.quiz.id}`);
+    } catch (err) {
+      if (typeof document !== 'undefined' && document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+      setQuizError(err instanceof Error ? err.message : 'Failed to generate quiz');
+    } finally {
+      setGeneratingQuiz(false);
     }
   }
 
@@ -373,17 +511,40 @@ export function SubjectWorkspacePage() {
         >
           <ArrowLeft className="h-3.5 w-3.5" /> Subjects
         </Link>
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">{subject.title}</h1>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-xl sm:text-2xl font-semibold tracking-tight truncate">
+              {subject.title}
+            </h1>
             {subject.description && (
-              <p className="text-sm text-muted-foreground mt-1">{subject.description}</p>
+              <p className="hidden sm:block text-sm text-muted-foreground mt-1">
+                {subject.description}
+              </p>
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <Badge variant="outline" className="tabular-nums">
+          <div className="flex items-center gap-2 shrink-0">
+            <Badge variant="outline" className="hidden sm:inline-flex tabular-nums">
               {documents.length} PDFs · {subject.topicCount} Topics
             </Badge>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setHistoryOpen(true);
+                loadQuizMeta();
+              }}
+            >
+              <History className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Quiz History</span>
+              <span className="sm:hidden">History</span>
+            </Button>
+            <Link to={`/tutor?subjectId=${subject.id}`}>
+              <Button variant="outline" size="sm">
+                <MessageSquareText className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Ask Tutor</span>
+                <span className="sm:hidden">Tutor</span>
+              </Button>
+            </Link>
           </div>
         </div>
       </div>
@@ -418,7 +579,7 @@ export function SubjectWorkspacePage() {
             <p className="text-sm font-medium">
               {uploading ? 'Uploading PDF...' : 'Upload study notes (PDF)'}
             </p>
-            <p className="text-xs text-muted-foreground mt-1">
+            <p className="hidden sm:block text-xs text-muted-foreground mt-1">
               Drag and drop a PDF here, or click to browse. Pages are indexed into pgvector automatically.
             </p>
           </div>
@@ -534,7 +695,7 @@ export function SubjectWorkspacePage() {
             <h2 className="text-sm font-semibold tracking-tight text-muted-foreground uppercase">
               Topic Outline
             </h2>
-            <p className="text-xs text-muted-foreground mt-0.5">
+            <p className="hidden sm:block text-xs text-muted-foreground mt-0.5">
               Rename or merge topics anytime—page-range mapping updates instantly with zero vector re-indexing.
             </p>
           </div>
@@ -640,33 +801,54 @@ export function SubjectWorkspacePage() {
         ) : (
           <div className="space-y-3">
             <div className={`space-y-2 transition-opacity ${topicsLoading ? 'opacity-60' : ''}`}>
-              {topics.map((topic) => (
-                <Card
-                  key={topic.id}
-                  className="transition-colors hover:border-zinc-300 dark:hover:border-zinc-700"
-                >
-                  <CardHeader className="py-3.5 px-4 flex-row items-start justify-between gap-3 space-y-0">
-                    <div className="flex items-start gap-3 min-w-0 flex-1">
-                      <Checkbox
-                        className="mt-1"
-                        checked={Boolean(selectedTopicsMap[topic.id])}
-                        onCheckedChange={() => toggleSelect(topic)}
-                      />
-                      <div className="min-w-0 flex-1 space-y-1">
-                        {editingTopicId === topic.id ? (
-                          <div className="flex items-center gap-2">
-                            <Input
-                              value={editingTitle}
-                              onChange={(e) => setEditingTitle(e.target.value)}
-                              className="h-8 text-sm"
-                              autoFocus
-                            />
-                            <Button size="sm" onClick={() => saveRename(topic.id)}>
-                              <Check className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-2 flex-wrap">
+              {topics.map((topic) => {
+                const menuOpen = openMenuTopicId === topic.id;
+                const badgeVariant =
+                  topic.attemptsCount === 0
+                    ? 'outline'
+                    : topic.masteryScore >= 80
+                    ? 'success'
+                    : topic.masteryScore >= 50
+                    ? 'warning'
+                    : 'danger';
+
+                return (
+                  <Card
+                    key={topic.id}
+                    className="transition-colors hover:border-zinc-300 dark:hover:border-zinc-700"
+                  >
+                    <CardHeader className="py-3.5 px-4 flex-row items-start justify-between gap-3 space-y-0">
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
+                        <Checkbox
+                          className="mt-1"
+                          checked={Boolean(selectedTopicsMap[topic.id])}
+                          onCheckedChange={() => toggleSelect(topic)}
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          {editingTopicId === topic.id ? (
+                            <div className="flex items-center gap-2">
+                              <Input
+                                value={editingTitle}
+                                onChange={(e) => setEditingTitle(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') saveRename(topic.id);
+                                  if (e.key === 'Escape') setEditingTopicId(null);
+                                }}
+                                className="h-8 text-sm"
+                                autoFocus
+                              />
+                              <Button size="sm" onClick={() => saveRename(topic.id)}>
+                                <Check className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => setEditingTopicId(null)}
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          ) : (
                             <button
                               type="button"
                               onClick={() => openChunkPreview(topic)}
@@ -674,49 +856,109 @@ export function SubjectWorkspacePage() {
                             >
                               {topic.title}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingTopicId(topic.id);
-                                setEditingTitle(topic.title);
-                              }}
-                              className="text-muted-foreground hover:text-foreground cursor-pointer"
-                              title="Rename topic"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
+                          )}
+                          {topic.summary && (
+                            <CardDescription className="hidden sm:block text-xs line-clamp-2">
+                              {topic.summary}
+                            </CardDescription>
+                          )}
+                          <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums pt-0.5">
+                            <span className="truncate max-w-[140px] sm:max-w-none">
+                              {topic.documentName}
+                            </span>
+                            <span>·</span>
+                            <span className="shrink-0">
+                              pp. {topic.pageStart}–{topic.pageEnd}
+                            </span>
+                            <span className="hidden sm:inline">·</span>
+                            <span className="hidden sm:inline">{topic.chunkCount} chunks</span>
                           </div>
-                        )}
-                        {topic.summary && (
-                          <CardDescription className="text-xs">{topic.summary}</CardDescription>
-                        )}
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums pt-0.5">
-                          <span>{topic.documentName}</span>
-                          <span>·</span>
-                          <span>
-                            pp. {topic.pageStart}–{topic.pageEnd}
-                          </span>
-                          <span>·</span>
-                          <span>{topic.chunkCount} chunks</span>
                         </div>
                       </div>
-                    </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Badge variant="outline" className="tabular-nums">
-                        {topic.attemptsCount > 0 ? `${topic.masteryScore}%` : 'Unassessed'}
-                      </Badge>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => openChunkPreview(topic)}
-                      >
-                        Preview
-                      </Button>
-                    </div>
-                  </CardHeader>
-                </Card>
-              ))}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Badge variant={badgeVariant} className="tabular-nums">
+                          {topic.attemptsCount > 0 ? `${topic.masteryScore}%` : 'Unassessed'}
+                        </Badge>
+
+                        <div className="relative">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                            aria-label={`Actions for ${topic.title}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenMenuTopicId((prev) =>
+                                prev === topic.id ? null : topic.id
+                              );
+                            }}
+                          >
+                            <MoreVertical className="h-4 w-4 text-muted-foreground" />
+                          </Button>
+
+                          {menuOpen && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="absolute right-0 top-9 z-30 w-44 rounded-lg border border-border bg-popover p-1 shadow-lg text-sm"
+                            >
+                              {topic.chunkCount > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuTopicId(null);
+                                    openQuizDialog(topic);
+                                  }}
+                                  className="w-full flex items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium hover:bg-secondary cursor-pointer"
+                                >
+                                  <Play className="h-3.5 w-3.5 text-muted-foreground" />
+                                  Start Quiz
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuTopicId(null);
+                                  navigate(
+                                    `/tutor?subjectId=${subject.id}&topicId=${topic.id}`
+                                  );
+                                }}
+                                className="w-full flex items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium hover:bg-secondary cursor-pointer"
+                              >
+                                <MessageSquareText className="h-3.5 w-3.5 text-muted-foreground" />
+                                Ask AI Tutor
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuTopicId(null);
+                                  openChunkPreview(topic);
+                                }}
+                                className="w-full flex items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium hover:bg-secondary cursor-pointer"
+                              >
+                                <Eye className="h-3.5 w-3.5 text-muted-foreground" />
+                                Preview Chunks
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuTopicId(null);
+                                  setEditingTopicId(topic.id);
+                                  setEditingTitle(topic.title);
+                                }}
+                                className="w-full flex items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium hover:bg-secondary cursor-pointer"
+                              >
+                                <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                                Rename
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </CardHeader>
+                  </Card>
+                );
+              })}
             </div>
 
             {/* Pagination Footer */}
@@ -817,6 +1059,137 @@ export function SubjectWorkspacePage() {
                   </div>
                   <p className="text-xs leading-relaxed whitespace-pre-wrap">{chunk.content}</p>
                 </div>
+              ))
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      {/* Topic-Focused Fullscreen Quiz Dialog */}
+      <Dialog open={!!quizTopic} onOpenChange={(o) => !o && !generatingQuiz && setQuizTopic(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Start Topic Quiz</DialogTitle>
+            <DialogDescription>
+              {quizTopic?.title} · {quizTopic?.documentName} (pp. {quizTopic?.pageStart}–
+              {quizTopic?.pageEnd})
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleStartTopicQuiz} className="space-y-5 mt-2">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label>Number of MCQs</Label>
+                {quizQuota && (
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {quizQuota.used} / {quizQuota.limit} quizzes today
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {QUIZ_LENGTH_OPTIONS.map((len) => (
+                  <button
+                    key={len}
+                    type="button"
+                    disabled={generatingQuiz}
+                    onClick={() => setQuizLength(len)}
+                    className={`h-10 rounded-md border text-sm font-medium tabular-nums transition-colors cursor-pointer ${
+                      quizLength === len
+                        ? 'border-indigo-600 bg-accent text-accent-foreground dark:border-indigo-400'
+                        : 'border-border bg-background hover:bg-secondary/50'
+                    }`}
+                  >
+                    {len} Questions
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-md bg-secondary/50 px-3.5 py-2.5 text-xs text-muted-foreground flex items-center gap-2">
+              <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+              <span>Enters distraction-free fullscreen mode during the quiz.</span>
+            </div>
+
+            {quizError && (
+              <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/70 dark:bg-red-950/60 dark:text-red-300">
+                {quizError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={generatingQuiz}
+                onClick={() => setQuizTopic(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={generatingQuiz}>
+                {generatingQuiz ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Generating...
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-3.5 w-3.5" />
+                    Start Fullscreen Quiz
+                  </>
+                )}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Quiz History Sheet */}
+      <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
+        <SheetContent>
+          <SheetHeader>
+            <SheetTitle>Recent Quiz Attempts</SheetTitle>
+            <p className="text-xs text-muted-foreground">
+              Reopen any attempt to inspect explanations and source citations.
+            </p>
+          </SheetHeader>
+
+          <div className="mt-5 flex-1 overflow-y-auto space-y-2.5 pr-1">
+            {historyLoading ? (
+              <div className="space-y-2">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="h-16 rounded-md bg-secondary animate-pulse" />
+                ))}
+              </div>
+            ) : recentAttempts.length === 0 ? (
+              <p className="text-sm text-muted-foreground pt-4">
+                No completed topic quizzes yet. Click Quiz on any topic to begin.
+              </p>
+            ) : (
+              recentAttempts.map((item) => (
+                <Link
+                  key={item.attemptId}
+                  to={`/quiz/attempt/${item.attemptId}`}
+                  className="block rounded-lg border border-border bg-background p-3.5 hover:border-zinc-400 dark:hover:border-zinc-600 transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-sm font-medium truncate">{item.topicTitle}</p>
+                    <Badge
+                      variant={
+                        item.scorePercent >= 80
+                          ? 'success'
+                          : item.scorePercent >= 50
+                          ? 'warning'
+                          : 'danger'
+                      }
+                      className="tabular-nums shrink-0"
+                    >
+                      {item.scorePercent}%
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground tabular-nums mt-1">
+                    {item.questionCount} MCQs · {new Date(item.completedAt).toLocaleDateString()}
+                  </p>
+                </Link>
               ))
             )}
           </div>

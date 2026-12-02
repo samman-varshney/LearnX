@@ -85,6 +85,10 @@ class Settings(BaseModel):
     gemini_chat_model: str = "gemini-3.8-flash"
     gemini_embed_model: str = "models/gemini-embedding-001"
 
+    # RAG Tutor retrieval & grounding configuration
+    rag_similarity_threshold: float = 0.45
+    rag_top_k: int = 6
+
 
 def resolve_provider_credentials(
     provider_name: str, base_settings: Settings | None = None
@@ -221,6 +225,8 @@ def load_settings() -> Settings:
         gemini_api_key=gemini_api_key,
         gemini_chat_model=gemini_chat_model,
         gemini_embed_model=gemini_embed_model,
+        rag_similarity_threshold=float(os.getenv("RAG_SIMILARITY_THRESHOLD", "0.45")),
+        rag_top_k=max(1, min(15, int(os.getenv("RAG_TOP_K", "6")))),
     )
 
 

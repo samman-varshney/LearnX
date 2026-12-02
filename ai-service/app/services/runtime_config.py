@@ -1,6 +1,10 @@
 import json
+import time
 from app.config import Settings, resolve_provider_credentials, settings
 from app.db import get_db_conn
+
+_RUNTIME_CACHE_TTL_SEC = 15.0
+_runtime_cache: dict = {"value": None, "expires_at": 0.0}
 
 
 def build_settings_with_overrides(
@@ -28,9 +32,15 @@ def get_runtime_settings() -> tuple[Settings, str]:
     """
     Load active LLM provider/model/fallback configuration from PostgreSQL system_ai_config.
     Returns (effective_settings, source) where source is 'database' or 'env'.
+    Uses a short 15s TTL cache to avoid redundant DB round-trips per request.
     """
     if not settings.database_url:
         return settings, "env"
+
+    now = time.monotonic()
+    cached = _runtime_cache.get("value")
+    if cached is not None and now < _runtime_cache.get("expires_at", 0.0):
+        return cached
 
     try:
         with get_db_conn() as conn:
@@ -60,7 +70,10 @@ def get_runtime_settings() -> tuple[Settings, str]:
             llm_model=model,
             llm_fallback_models=fallbacks,
         )
-        return effective, "database"
+        result = (effective, "database")
+        _runtime_cache["value"] = result
+        _runtime_cache["expires_at"] = now + _RUNTIME_CACHE_TTL_SEC
+        return result
     except Exception as exc:
         print(f"[runtime_config] Using env fallback (DB config unavailable): {exc}")
         return settings, "env"

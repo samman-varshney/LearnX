@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BookOpen, FileText, Plus, Trash2 } from 'lucide-react';
-import { apiRequest, type Subject } from '@/lib/api';
+import { apiRequest, cachedApiRequest, getCachedApiData, invalidateApiCache, type Subject } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -16,17 +16,20 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
 export function SubjectsPage() {
-  const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cached = getCachedApiData<{ subjects: Subject[] }>('/api/subjects', 60000);
+  const [subjects, setSubjects] = useState<Subject[]>(cached?.subjects ?? []);
+  const [loading, setLoading] = useState(!cached);
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function loadSubjects() {
+  async function loadSubjects(forceRefresh = false) {
     try {
-      const res = await apiRequest<{ subjects: Subject[] }>('/api/subjects');
+      const res = await cachedApiRequest<{ subjects: Subject[] }>('/api/subjects', {
+        forceRefresh,
+      });
       setSubjects(res.subjects);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load subjects');
@@ -36,7 +39,7 @@ export function SubjectsPage() {
   }
 
   useEffect(() => {
-    loadSubjects();
+    loadSubjects(Boolean(cached));
   }, []);
 
   async function handleCreate(e: React.FormEvent) {
@@ -49,6 +52,7 @@ export function SubjectsPage() {
         method: 'POST',
         body: JSON.stringify({ title: title.trim(), description: description.trim() }),
       });
+      invalidateApiCache('/api/subjects');
       setSubjects((prev) => [res.subject, ...prev]);
       setTitle('');
       setDescription('');
@@ -65,6 +69,7 @@ export function SubjectsPage() {
     e.stopPropagation();
     try {
       await apiRequest(`/api/subjects/${id}`, { method: 'DELETE' });
+      invalidateApiCache('/api/subjects');
       setSubjects((prev) => prev.filter((s) => s.id !== id));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete subject');
