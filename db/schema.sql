@@ -9,10 +9,53 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'student'
+    CHECK (role IN ('student', 'admin')),
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  last_active_at TIMESTAMPTZ,
   streak_count INTEGER NOT NULL DEFAULT 0,
   last_study_date DATE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'student';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS system_ai_config (
+  id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  llm_provider TEXT NOT NULL DEFAULT 'gemini',
+  llm_model TEXT NOT NULL DEFAULT 'gemini-3.8-flash',
+  llm_fallback_models JSONB NOT NULL DEFAULT '["gemini-3.5-flash-lite", "gemini-3.8-flash"]'::jsonb,
+  max_uploads_per_day INTEGER NOT NULL DEFAULT 10 CHECK (max_uploads_per_day >= 1),
+  max_quizzes_per_day INTEGER NOT NULL DEFAULT 20 CHECK (max_quizzes_per_day >= 1),
+  max_tutor_msgs_per_day INTEGER NOT NULL DEFAULT 50 CHECK (max_tutor_msgs_per_day >= 1),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_by UUID REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_usage_logs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  call_type TEXT NOT NULL CHECK (call_type IN ('llm', 'embedding')),
+  feature TEXT NOT NULL CHECK (feature IN ('ingest', 'quiz', 'tutor', 'other')),
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('success', 'fallback_success', 'error')),
+  fallback_count INTEGER NOT NULL DEFAULT 0,
+  error_count INTEGER NOT NULL DEFAULT 0,
+  prompt_tokens INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  estimated_tokens INTEGER NOT NULL DEFAULT 0,
+  is_token_estimated BOOLEAN NOT NULL DEFAULT TRUE,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  error_message TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_usage_created_at ON ai_usage_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_user_created ON ai_usage_logs(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_call_type ON ai_usage_logs(call_type, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS subjects (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

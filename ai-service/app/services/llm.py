@@ -1,8 +1,50 @@
 from abc import ABC, abstractmethod
+import time
 from typing import Any, Callable
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_google_genai import ChatGoogleGenerativeAI
 from app.config import Settings, settings
+
+
+class LLMInvocationError(RuntimeError):
+    """RuntimeError carrying telemetry when all candidate LLM models fail."""
+
+    def __init__(self, message: str, telemetry: dict | None = None):
+        super().__init__(message)
+        self.telemetry = telemetry or {}
+
+
+def _extract_token_usage(raw_message: Any, input_data: dict, output_obj: Any) -> tuple[int, int, int, bool]:
+    """Return (prompt_tokens, completion_tokens, total_tokens, is_estimated)."""
+    if raw_message is not None:
+        usage = getattr(raw_message, "usage_metadata", None)
+        if isinstance(usage, dict) and (usage.get("total_tokens") or usage.get("input_tokens")):
+            p_tok = int(usage.get("input_tokens") or 0)
+            c_tok = int(usage.get("output_tokens") or 0)
+            t_tok = int(usage.get("total_tokens") or (p_tok + c_tok))
+            return p_tok, c_tok, t_tok, False
+
+        resp_meta = getattr(raw_message, "response_metadata", None) or {}
+        token_usage = resp_meta.get("token_usage") or resp_meta.get("usage") or {}
+        if isinstance(token_usage, dict) and (
+            token_usage.get("total_tokens") or token_usage.get("prompt_tokens")
+        ):
+            p_tok = int(token_usage.get("prompt_tokens") or token_usage.get("input_tokens") or 0)
+            c_tok = int(token_usage.get("completion_tokens") or token_usage.get("output_tokens") or 0)
+            t_tok = int(token_usage.get("total_tokens") or (p_tok + c_tok))
+            return p_tok, c_tok, t_tok, False
+
+    input_chars = sum(len(str(v)) for v in (input_data or {}).values())
+    if raw_message is not None and hasattr(raw_message, "content"):
+        output_chars = len(str(raw_message.content))
+    elif output_obj is not None and hasattr(output_obj, "model_dump_json"):
+        output_chars = len(output_obj.model_dump_json())
+    else:
+        output_chars = len(str(output_obj or ""))
+
+    p_est = max(1, input_chars // 4) if input_chars else 0
+    c_est = max(1, output_chars // 4) if output_chars else 0
+    return p_est, c_est, p_est + c_est, True
 
 
 class BaseLLMProvider(ABC):
@@ -37,6 +79,127 @@ class BaseLLMProvider(ABC):
     ) -> BaseChatModel:
         """Instantiate a LangChain BaseChatModel for the given model identifier."""
 
+    def invoke_with_telemetry(
+        self,
+        prompt: Any,
+        input_data: dict,
+        *,
+        schema: Any = None,
+        temperature: float = 0.2,
+    ) -> tuple[Any, dict]:
+        """Invoke a LangChain prompt across candidate models and return (result, telemetry)."""
+        if not self.is_configured():
+            raise LLMInvocationError(
+                f"LLM provider '{self.provider_name}' is not configured. Check your API key or endpoint settings.",
+                telemetry={
+                    "provider": self.provider_name,
+                    "model": self.settings.llm_model,
+                    "status": "error",
+                    "fallback_count": 0,
+                    "error_count": 1,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "estimated_tokens": 0,
+                    "is_token_estimated": True,
+                    "duration_ms": 0,
+                    "error_message": f"LLM provider '{self.provider_name}' is not configured.",
+                },
+            )
+
+        candidates = self.get_candidate_models()
+        if not candidates:
+            raise LLMInvocationError(
+                f"No models configured for LLM provider '{self.provider_name}'.",
+                telemetry={
+                    "provider": self.provider_name,
+                    "model": "",
+                    "status": "error",
+                    "fallback_count": 0,
+                    "error_count": 1,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "estimated_tokens": 0,
+                    "is_token_estimated": True,
+                    "duration_ms": 0,
+                    "error_message": f"No models configured for LLM provider '{self.provider_name}'.",
+                },
+            )
+
+        started = time.perf_counter()
+        last_exc: Exception | None = None
+        error_count = 0
+
+        for idx, model_name in enumerate(candidates):
+            try:
+                timeout_s = 15 if idx == 0 else 25
+                llm = self.create_chat_model(
+                    model_name,
+                    temperature=temperature,
+                    timeout=timeout_s,
+                )
+
+                raw_msg = None
+                if schema is not None:
+                    used_include_raw = False
+                    try:
+                        runnable = llm.with_structured_output(schema, include_raw=True)
+                        used_include_raw = True
+                    except TypeError:
+                        runnable = llm.with_structured_output(schema)
+
+                    raw_out = (prompt | runnable).invoke(input_data)
+                    if used_include_raw and isinstance(raw_out, dict) and "parsed" in raw_out:
+                        raw_msg = raw_out.get("raw")
+                        parsing_err = raw_out.get("parsing_error")
+                        if parsing_err is not None and raw_out.get("parsed") is None:
+                            raise ValueError(f"Structured output parsing failed: {parsing_err}")
+                        result = raw_out["parsed"]
+                    else:
+                        result = raw_out
+                else:
+                    result = (prompt | llm).invoke(input_data)
+                    raw_msg = result
+
+                p_tok, c_tok, total_tok, is_est = _extract_token_usage(raw_msg, input_data, result)
+                duration_ms = int((time.perf_counter() - started) * 1000)
+                telemetry = {
+                    "provider": self.provider_name,
+                    "model": model_name,
+                    "status": "success" if idx == 0 else "fallback_success",
+                    "fallback_count": idx,
+                    "error_count": error_count,
+                    "prompt_tokens": p_tok,
+                    "completion_tokens": c_tok,
+                    "estimated_tokens": total_tok,
+                    "is_token_estimated": is_est,
+                    "duration_ms": duration_ms,
+                    "error_message": str(last_exc)[:500] if last_exc else None,
+                }
+                return result, telemetry
+            except Exception as exc:
+                error_count += 1
+                last_exc = exc
+                print(f"[llm:{self.provider_name}] Model {model_name} failed: {exc}")
+
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        p_tok, c_tok, total_tok, is_est = _extract_token_usage(None, input_data, None)
+        raise LLMInvocationError(
+            f"All {self.provider_name} chat models failed: {last_exc}",
+            telemetry={
+                "provider": self.provider_name,
+                "model": candidates[0],
+                "status": "error",
+                "fallback_count": max(0, len(candidates) - 1),
+                "error_count": error_count,
+                "prompt_tokens": p_tok,
+                "completion_tokens": 0,
+                "estimated_tokens": p_tok,
+                "is_token_estimated": is_est,
+                "duration_ms": duration_ms,
+                "error_message": str(last_exc)[:500] if last_exc else "Unknown LLM failure",
+            },
+        )
+
     def invoke(
         self,
         prompt: Any,
@@ -46,31 +209,13 @@ class BaseLLMProvider(ABC):
         temperature: float = 0.2,
     ) -> Any:
         """Invoke a LangChain prompt across candidate models with automatic fallback."""
-        if not self.is_configured():
-            raise RuntimeError(
-                f"LLM provider '{self.provider_name}' is not configured. Check your API key or endpoint settings."
-            )
-
-        candidates = self.get_candidate_models()
-        if not candidates:
-            raise RuntimeError(f"No models configured for LLM provider '{self.provider_name}'.")
-
-        last_exc: Exception | None = None
-        for idx, model_name in enumerate(candidates):
-            try:
-                timeout_s = 15 if idx == 0 else 25
-                llm = self.create_chat_model(
-                    model_name,
-                    temperature=temperature,
-                    timeout=timeout_s,
-                )
-                runnable = llm.with_structured_output(schema) if schema is not None else llm
-                return (prompt | runnable).invoke(input_data)
-            except Exception as exc:
-                last_exc = exc
-                print(f"[llm:{self.provider_name}] Model {model_name} failed: {exc}")
-
-        raise RuntimeError(f"All {self.provider_name} chat models failed: {last_exc}")
+        result, _telemetry = self.invoke_with_telemetry(
+            prompt,
+            input_data,
+            schema=schema,
+            temperature=temperature,
+        )
+        return result
 
 
 class GeminiLLMProvider(BaseLLMProvider):
@@ -224,6 +369,23 @@ def invoke_with_fallback(
 ) -> Any:
     """Invoke a LangChain prompt using the active abstracted LLM provider with fallback."""
     return get_llm_provider(app_settings).invoke(
+        prompt,
+        input_data,
+        schema=schema,
+        temperature=temperature,
+    )
+
+
+def invoke_with_telemetry(
+    prompt: Any,
+    input_data: dict,
+    *,
+    schema: Any = None,
+    temperature: float = 0.2,
+    app_settings: Settings | None = None,
+) -> tuple[Any, dict]:
+    """Invoke a LangChain prompt and return (result, telemetry_dict)."""
+    return get_llm_provider(app_settings).invoke_with_telemetry(
         prompt,
         input_data,
         schema=schema,

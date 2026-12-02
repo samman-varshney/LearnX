@@ -1,11 +1,11 @@
 import { Router } from 'express';
 import { query } from '../config/db.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireStudent } from '../middleware/auth.js';
 import { deletePdfFromCloudinary } from '../services/cloudinary.js';
 import { asyncHandler, httpError } from '../utils/http.js';
 
 const router = Router();
-router.use(requireAuth);
+router.use(requireAuth, requireStudent);
 
 function serializeSubject(row) {
   return {

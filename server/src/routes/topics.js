@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import { query, withTransaction } from '../config/db.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireStudent } from '../middleware/auth.js';
 import { asyncHandler, httpError } from '../utils/http.js';
 
 const router = Router();
-router.use(requireAuth);
+router.use(requireAuth, requireStudent);
 
 function serializeTopic(row) {
   return {

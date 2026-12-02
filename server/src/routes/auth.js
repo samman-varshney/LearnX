@@ -10,7 +10,7 @@ const router = Router();
 
 function signToken(user) {
   return jwt.sign(
-    { sub: user.id, email: user.email, name: user.name },
+    { sub: user.id, email: user.email, name: user.name, role: user.role },
     env.jwtSecret,
     { expiresIn: '7d' }
   );
@@ -21,8 +21,11 @@ function serializeUser(row) {
     id: row.id,
     name: row.name,
     email: row.email,
-    streakCount: row.streak_count,
-    lastStudyDate: row.last_study_date,
+    role: row.role || 'student',
+    isActive: row.is_active !== false,
+    lastActiveAt: row.last_active_at || null,
+    streakCount: row.streak_count ?? 0,
+    lastStudyDate: row.last_study_date ?? null,
     createdAt: row.created_at,
   };
 }
@@ -45,9 +48,9 @@ router.post(
 
     const passwordHash = await bcrypt.hash(password, 10);
     const { rows } = await query(
-      `INSERT INTO users (name, email, password_hash)
-       VALUES ($1, $2, $3)
-       RETURNING id, name, email, streak_count, last_study_date, created_at`,
+      `INSERT INTO users (name, email, password_hash, role, is_active, last_active_at)
+       VALUES ($1, $2, $3, 'student', TRUE, NOW())
+       RETURNING id, name, email, role, is_active, last_active_at, streak_count, last_study_date, created_at`,
       [name, email, passwordHash]
     );
 
@@ -68,7 +71,7 @@ router.post(
     }
 
     const { rows } = await query(
-      `SELECT id, name, email, password_hash, streak_count, last_study_date, created_at
+      `SELECT id, name, email, password_hash, role, is_active, last_active_at, streak_count, last_study_date, created_at
        FROM users WHERE email = $1`,
       [email]
     );
@@ -83,6 +86,13 @@ router.post(
       throw httpError(401, 'Invalid email or password.');
     }
 
+    if (!row.is_active) {
+      throw httpError(403, 'Your account has been suspended. Please contact an administrator.');
+    }
+
+    await query('UPDATE users SET last_active_at = NOW() WHERE id = $1', [row.id]);
+    row.last_active_at = new Date().toISOString();
+
     const user = serializeUser(row);
     const token = signToken(user);
     res.json({ token, user });
@@ -94,7 +104,7 @@ router.get(
   requireAuth,
   asyncHandler(async (req, res) => {
     const { rows } = await query(
-      `SELECT id, name, email, streak_count, last_study_date, created_at
+      `SELECT id, name, email, role, is_active, last_active_at, streak_count, last_study_date, created_at
        FROM users WHERE id = $1`,
       [req.user.id]
     );

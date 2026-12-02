@@ -35,7 +35,154 @@ export interface User {
   id: string;
   name: string;
   email: string;
+  role: 'student' | 'admin';
+  isActive?: boolean;
+  lastActiveAt?: string | null;
   streakCount: number;
+}
+
+export interface AdminAiConfig {
+  llmProvider: string;
+  llmModel: string;
+  llmFallbackModels: string[];
+  maxUploadsPerDay: number;
+  maxQuizzesPerDay: number;
+  maxTutorMsgsPerDay: number;
+  updatedAt: string;
+}
+
+export interface ProviderReadiness {
+  id: string;
+  label: string;
+  envHint: string;
+  configured: boolean;
+  packageInstalled: boolean;
+  ready: boolean;
+  suggestedModels: string[];
+}
+
+export interface AdminAiConfigResponse {
+  config: AdminAiConfig;
+  providers: ProviderReadiness[];
+  aiHealth: {
+    ok?: boolean;
+    database?: string;
+    configSource?: string;
+    llmConfigured?: boolean;
+    llmProvider?: string;
+    llmModel?: string;
+    embeddingProvider?: string;
+    embeddingModel?: string;
+    error?: string;
+  };
+}
+
+export interface AdminAiUsageResponse {
+  summary: {
+    days: number;
+    totalCalls: number;
+    llmCalls: number;
+    embeddingCalls: number;
+    totalEstimatedTokens: number;
+    llmTokens: number;
+    embeddingTokens: number;
+    promptTokens: number;
+    completionTokens: number;
+    fallbackCount: number;
+    errorCount: number;
+    successCalls: number;
+    fallbackSuccessCalls: number;
+    failedCalls: number;
+    avgDurationMs: number;
+  };
+  byDay: Array<{
+    date: string;
+    totalCalls: number;
+    llmCalls: number;
+    embeddingCalls: number;
+    estimatedTokens: number;
+    llmTokens: number;
+    embeddingTokens: number;
+    fallbackCount: number;
+    errorCount: number;
+  }>;
+  byCallType: Array<{
+    callType: 'llm' | 'embedding';
+    calls: number;
+    estimatedTokens: number;
+    promptTokens: number;
+    completionTokens: number;
+    fallbackCount: number;
+    errorCount: number;
+  }>;
+  byFeature: Array<{
+    feature: string;
+    calls: number;
+    llmCalls: number;
+    embeddingCalls: number;
+    estimatedTokens: number;
+    fallbackCount: number;
+    errorCount: number;
+  }>;
+  byProviderModel: Array<{
+    callType: 'llm' | 'embedding';
+    provider: string;
+    model: string;
+    calls: number;
+    estimatedTokens: number;
+    fallbackCount: number;
+    errorCount: number;
+    avgDurationMs: number;
+  }>;
+  recentIncidents: Array<{
+    id: string;
+    callType: 'llm' | 'embedding';
+    feature: string;
+    provider: string;
+    model: string;
+    status: string;
+    fallbackCount: number;
+    errorCount: number;
+    estimatedTokens: number;
+    errorMessage: string | null;
+    createdAt: string;
+  }>;
+}
+
+export interface AdminUserRecord {
+  id: string;
+  name: string;
+  email: string;
+  role: 'student' | 'admin';
+  isActive: boolean;
+  lastActiveAt: string | null;
+  createdAt: string;
+  pdfCount: number;
+  uploadsToday: number;
+  aiCallsToday: number;
+  aiLlmCallsToday: number;
+  aiEmbeddingCallsToday: number;
+  sharedSubjectCount: number;
+}
+
+export interface AdminUsersResponse {
+  users: AdminUserRecord[];
+  pagination: PaginationMeta;
+}
+
+export interface AdminSharedSubject {
+  id: string;
+  title: string;
+  shareToken: string | null;
+  shareEnabled: boolean;
+  createdAt: string;
+  ownerId: string;
+  ownerName: string;
+  ownerEmail: string;
+}
+
+export interface AdminSharedSubjectsResponse {
+  subjects: AdminSharedSubject[];
 }
 
 export interface Subject {

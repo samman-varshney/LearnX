@@ -1,7 +1,14 @@
 from pydantic import BaseModel, Field
 from langchain_core.prompts import ChatPromptTemplate
-from app.services.llm import invoke_with_fallback, is_llm_configured
+from app.config import Settings
+from app.services.llm import (
+    LLMInvocationError,
+    invoke_with_telemetry,
+    is_llm_configured,
+)
 from app.services.pdf_parser import PageChunk, PageText
+from app.services.runtime_config import get_runtime_settings
+from app.services.usage_logger import log_ai_usage
 
 
 class DetectedTopic(BaseModel):
@@ -69,12 +76,16 @@ def detect_topics_from_pages(
     total_pages: int,
     pages: list[PageText],
     chunks: list[PageChunk],
+    *,
+    user_id: str | None = None,
+    app_settings: Settings | None = None,
 ) -> list[dict]:
-    """Use LangChain + configured LLM provider structured output to infer topic boundaries."""
-    if total_pages <= 1 or not is_llm_configured():
+    """Use LangChain + runtime-configured LLM provider structured output to infer topic boundaries."""
+    cfg = app_settings or get_runtime_settings()[0]
+    if total_pages <= 1 or not is_llm_configured(cfg):
         return normalize_topics([], total_pages, chunks)
 
-    # Compact per-page digest so large PDFs fit comfortably in a single Gemini call
+    # Compact per-page digest so large PDFs fit comfortably in a single LLM call
     max_chars_per_page = 450 if len(pages) <= 40 else 220
     digest_lines = [
         f"[Page {p.page_number}] {p.text[:max_chars_per_page].replace(chr(10), ' ')}"
@@ -98,7 +109,7 @@ def detect_topics_from_pages(
     )
 
     try:
-        result: TopicOutline = invoke_with_fallback(
+        result, telemetry = invoke_with_telemetry(
             prompt,
             {
                 "document_name": document_name,
@@ -107,8 +118,35 @@ def detect_topics_from_pages(
             },
             schema=TopicOutline,
             temperature=0.1,
+            app_settings=cfg,
+        )
+        log_ai_usage(
+            user_id=user_id,
+            call_type="llm",
+            feature="ingest",
+            **telemetry,
         )
         return normalize_topics(result.topics, total_pages, chunks)
+    except LLMInvocationError as exc:
+        print(f"[topic_detector] Falling back to single topic: {exc}")
+        log_ai_usage(
+            user_id=user_id,
+            call_type="llm",
+            feature="ingest",
+            **exc.telemetry,
+        )
+        return normalize_topics([], total_pages, chunks)
     except Exception as exc:
         print(f"[topic_detector] Falling back to single topic: {exc}")
+        log_ai_usage(
+            user_id=user_id,
+            call_type="llm",
+            feature="ingest",
+            provider=cfg.llm_provider,
+            model=cfg.llm_model,
+            status="error",
+            fallback_count=0,
+            error_count=1,
+            error_message=str(exc),
+        )
         return normalize_topics([], total_pages, chunks)

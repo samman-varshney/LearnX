@@ -7,6 +7,7 @@ import { AuthPage } from '@/pages/AuthPage';
 import { SubjectsPage } from '@/pages/SubjectsPage';
 import { SubjectWorkspacePage } from '@/pages/SubjectWorkspacePage';
 import { PhasePlaceholderPage } from '@/pages/PhasePlaceholderPage';
+import { AdminPage } from '@/pages/AdminPage';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -21,57 +22,101 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function StudentRoute({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  if (user?.role === 'admin') {
+    return <Navigate to="/admin" replace />;
+  }
+  return <>{children}</>;
+}
+
+function AdminRoute({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  if (user?.role !== 'admin') {
+    return <Navigate to="/subjects" replace />;
+  }
+  return <>{children}</>;
+}
+
 export function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
         <BrowserRouter>
           <Routes>
-          <Route path="/auth" element={<AuthPage />} />
-          <Route
-            element={
-              <ProtectedRoute>
-                <Layout />
-              </ProtectedRoute>
-            }
-          >
-            <Route path="/subjects" element={<SubjectsPage />} />
-            <Route path="/subjects/:subjectId" element={<SubjectWorkspacePage />} />
+            <Route path="/auth" element={<AuthPage />} />
             <Route
-              path="/tutor"
               element={
-                <PhasePlaceholderPage
-                  title="Grounded AI Tutor"
-                  phase="Phase 2"
-                  description="LangChain RAG chat strictly grounded in your uploaded PDFs with clickable source section citations."
-                />
+                <ProtectedRoute>
+                  <Layout />
+                </ProtectedRoute>
               }
-            />
-            <Route
-              path="/revision"
-              element={
-                <PhasePlaceholderPage
-                  title="Daily Revision Queue"
-                  phase="Phase 3"
-                  description="SM-2 spaced-repetition scheduler prioritizing overdue and due-today topics with 5-MCQ recall sessions."
-                />
-              }
-            />
-            <Route
-              path="/analytics"
-              element={
-                <PhasePlaceholderPage
-                  title="Learning Analytics"
-                  phase="Phase 4"
-                  description="Topic mastery breakdown, accuracy trends, study streaks, upcoming revisions, and shareable progress links."
-                />
-              }
-            />
-            <Route path="*" element={<Navigate to="/subjects" replace />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
-    </AuthProvider>
+            >
+              <Route
+                path="/admin"
+                element={
+                  <AdminRoute>
+                    <AdminPage />
+                  </AdminRoute>
+                }
+              />
+              <Route
+                path="/subjects"
+                element={
+                  <StudentRoute>
+                    <SubjectsPage />
+                  </StudentRoute>
+                }
+              />
+              <Route
+                path="/subjects/:subjectId"
+                element={
+                  <StudentRoute>
+                    <SubjectWorkspacePage />
+                  </StudentRoute>
+                }
+              />
+              <Route
+                path="/tutor"
+                element={
+                  <StudentRoute>
+                    <PhasePlaceholderPage
+                      title="Grounded AI Tutor"
+                      phase="Phase 3"
+                      description="LangChain RAG chat strictly grounded in your uploaded PDFs with clickable source section citations."
+                    />
+                  </StudentRoute>
+                }
+              />
+              <Route
+                path="/revision"
+                element={
+                  <StudentRoute>
+                    <PhasePlaceholderPage
+                      title="Daily Revision Queue"
+                      phase="Phase 4"
+                      description="SM-2 spaced-repetition scheduler prioritizing overdue and due-today topics with 5-MCQ recall sessions."
+                    />
+                  </StudentRoute>
+                }
+              />
+              <Route
+                path="/analytics"
+                element={
+                  <StudentRoute>
+                    <PhasePlaceholderPage
+                      title="Learning Analytics"
+                      phase="Phase 5"
+                      description="Topic mastery breakdown, accuracy trends, study streaks, upcoming revisions, and shareable progress links."
+                    />
+                  </StudentRoute>
+                }
+              />
+              <Route path="*" element={<Navigate to="/subjects" replace />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
     </ThemeProvider>
   );
 }

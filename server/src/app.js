@@ -6,6 +6,7 @@ import { env } from './config/env.js';
 import { query } from './config/db.js';
 import { checkAiHealth } from './services/aiClient.js';
 import authRoutes from './routes/auth.js';
+import adminRoutes from './routes/admin.js';
 import subjectRoutes from './routes/subjects.js';
 import documentRoutes from './routes/documents.js';
 import topicRoutes from './routes/topics.js';
@@ -35,6 +36,7 @@ export function createApp() {
   });
 
   app.use('/api/auth', authRoutes);
+  app.use('/api/admin', adminRoutes);
   app.use('/api/subjects', subjectRoutes);
   app.use('/api/documents', documentRoutes);
   app.use('/api/topics', topicRoutes);

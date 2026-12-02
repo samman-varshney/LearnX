@@ -1,9 +1,10 @@
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
-from app.config import settings
+from app.config import get_provider_readiness, settings
 from app.db import get_db_conn
 from app.services.ingest import ingest_pdf_document
 from app.services.llm import get_llm_provider
+from app.services.runtime_config import get_runtime_settings
 
 app = FastAPI(title="LearnX AI Service", version="1.0.0")
 
@@ -34,10 +35,11 @@ def health():
         except Exception:
             db_ok = False
 
+    runtime_cfg, config_source = get_runtime_settings()
     llm_configured = False
-    llm_provider_name = settings.llm_provider
+    llm_provider_name = runtime_cfg.llm_provider
     try:
-        provider = get_llm_provider()
+        provider = get_llm_provider(runtime_cfg)
         llm_configured = provider.is_configured()
         llm_provider_name = provider.provider_name
     except ValueError:
@@ -46,10 +48,14 @@ def health():
     return {
         "ok": True,
         "database": "connected" if db_ok else "unconfigured_or_unreachable",
+        "configSource": config_source,
         "llmConfigured": llm_configured,
         "llmProvider": llm_provider_name,
-        "llmModel": settings.llm_model,
-        "embeddingProvider": settings.embedding_provider,
+        "llmModel": runtime_cfg.llm_model,
+        "llmFallbackModels": runtime_cfg.llm_fallback_models,
+        "embeddingProvider": runtime_cfg.embedding_provider,
+        "embeddingModel": runtime_cfg.embedding_model,
+        "providers": get_provider_readiness(runtime_cfg),
         "geminiConfigured": bool(settings.gemini_api_key),
     }
 

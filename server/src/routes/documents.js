@@ -1,16 +1,17 @@
 import multer from 'multer';
 import { Router } from 'express';
 import { query, withTransaction } from '../config/db.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireStudent } from '../middleware/auth.js';
 import { ingestDocumentWithAi } from '../services/aiClient.js';
 import {
   deletePdfFromCloudinary,
   uploadPdfBufferToCloudinary,
 } from '../services/cloudinary.js';
+import { enforceDailyQuota } from '../services/governance.js';
 import { asyncHandler, httpError } from '../utils/http.js';
 
 const router = Router();
-router.use(requireAuth);
+router.use(requireAuth, requireStudent);
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -122,6 +123,8 @@ router.post(
       throw httpError(404, 'Subject not found.');
     }
 
+    await enforceDailyQuota(req.user.id, 'upload');
+
     const uploaded = await uploadPdfBufferToCloudinary(
       req.file.buffer,
       req.file.originalname
@@ -176,6 +179,8 @@ router.get(
 router.post(
   '/:id/retry',
   asyncHandler(async (req, res) => {
+    await enforceDailyQuota(req.user.id, 'upload');
+
     const updatedDoc = await withTransaction(async (client) => {
       const { rows } = await client.query(
         `SELECT *

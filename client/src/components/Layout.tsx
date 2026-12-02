@@ -6,6 +6,7 @@ import {
   LogOut,
   MessageSquareText,
   Moon,
+  ShieldCheck,
   Sparkles,
   Sun,
 } from 'lucide-react';
@@ -14,17 +15,22 @@ import { useTheme } from '@/context/ThemeContext';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
-const navItems = [
+const studentNavItems = [
   { to: '/subjects', label: 'Subjects', icon: BookOpen },
   { to: '/revision', label: 'Daily Revision', icon: CalendarClock },
   { to: '/tutor', label: 'AI Tutor', icon: MessageSquareText },
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
 ];
 
+const adminNavItems = [
+  { to: '/admin', label: 'Admin Panel', icon: ShieldCheck },
+];
+
 export function Layout() {
   const { user, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const { pathname } = useLocation();
+  const navItems = user?.role === 'admin' ? adminNavItems : studentNavItems;
 
   return (
     <div className="min-h-screen flex bg-background text-foreground">

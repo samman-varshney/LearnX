@@ -19,7 +19,7 @@ export function AuthPage() {
   const [submitting, setSubmitting] = useState(false);
 
   if (user) {
-    return <Navigate to="/subjects" replace />;
+    return <Navigate to={user.role === 'admin' ? '/admin' : '/subjects'} replace />;
   }
 
   async function handleSubmit(e: React.FormEvent) {

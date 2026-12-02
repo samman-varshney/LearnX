@@ -42,5 +42,15 @@ export async function initSchema() {
   const schemaPath = path.resolve(__dirname, '../../../db/schema.sql');
   const sql = fs.readFileSync(schemaPath, 'utf-8');
   await pool.query(sql);
+  await pool.query(
+    `INSERT INTO system_ai_config (id, llm_provider, llm_model, llm_fallback_models)
+     VALUES (1, $1, $2, $3::jsonb)
+     ON CONFLICT (id) DO NOTHING`,
+    [
+      env.defaultLlmProvider || 'gemini',
+      env.defaultLlmModel || 'gemini-3.8-flash',
+      JSON.stringify(env.defaultLlmFallbackModels),
+    ]
+  );
   console.log('[db] Unified PostgreSQL + pgvector schema verified.');
 }
