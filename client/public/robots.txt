@@ -1,0 +1,12 @@
+User-agent: *
+Allow: /
+Allow: /login
+Disallow: /subjects
+Disallow: /revision
+Disallow: /tutor
+Disallow: /analytics
+Disallow: /settings
+Disallow: /admin
+Disallow: /quiz
+
+Sitemap: https://learnx.app/sitemap.xml

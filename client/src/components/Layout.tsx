@@ -4,35 +4,41 @@ import {
   BarChart3,
   BookOpen,
   CalendarClock,
+  Cpu,
+  Activity,
+  Link2Off,
   LogOut,
   Menu,
-  MessageSquareText,
   Moon,
-  ShieldCheck,
-  Sparkles,
   Sun,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
 import { Button } from '@/components/ui/button';
+import { FolioIcon } from '@/components/brand/FolioIcon';
+import { LearnXLogo } from '@/components/brand/LearnXLogo';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { cn } from '@/lib/utils';
 
 const studentNavItems = [
   { to: '/subjects', label: 'Subjects', icon: BookOpen },
   { to: '/revision', label: 'Daily Revision', icon: CalendarClock },
-  { to: '/tutor', label: 'AI Tutor', icon: MessageSquareText },
+  { to: '/tutor', label: 'Folio', icon: FolioIcon },
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
 ];
 
 const adminNavItems = [
-  { to: '/admin', label: 'Admin Panel', icon: ShieldCheck },
+  { to: '/admin?section=ai-config', label: 'AI Configuration', icon: Cpu },
+  { to: '/admin?section=ai-usage', label: 'AI Activity', icon: Activity },
+  { to: '/admin?section=users', label: 'User Accounts', icon: Users },
+  { to: '/admin?section=shares', label: 'Shared Links', icon: Link2Off },
 ];
 
 export function Layout() {
   const { user, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const navItems = user?.role === 'admin' ? adminNavItems : studentNavItems;
@@ -40,17 +46,19 @@ export function Layout() {
   const renderSidebarBody = (onNavigate?: () => void) => (
     <>
       <div>
-        <div className="h-14 px-5 flex items-center gap-2 border-b border-border shrink-0">
-          <div className="h-7 w-7 rounded-md bg-primary text-primary-foreground flex items-center justify-center">
-            <Sparkles className="h-4 w-4" />
-          </div>
-          <span className="font-semibold tracking-tight text-base">LearnX</span>
-        </div>
+        <header className="h-14 px-5 flex items-center gap-2 border-b border-border shrink-0">
+          <LearnXLogo showWordmark className="h-6 w-6" wordmarkClassName="text-base" />
+        </header>
 
-        <nav className="p-3 space-y-1">
+        <nav aria-label="Main navigation" className="p-3 space-y-1">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
+            const active =
+              user?.role === 'admin'
+                ? pathname === '/admin' &&
+                  (search === item.to.slice('/admin'.length) ||
+                    (!search && item.to.includes('section=ai-config')))
+                : pathname === item.to || pathname.startsWith(`${item.to}/`);
             return (
               <Link
                 key={item.to}
@@ -101,7 +109,7 @@ export function Layout() {
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-background text-foreground">
       {/* Fixed-height sticky desktop sidebar */}
-      <aside className="hidden md:flex md:w-60 md:shrink-0 md:sticky md:top-0 md:h-screen border-r border-border bg-card flex-col justify-between overflow-y-auto">
+      <aside aria-label="Workspace sidebar" className="hidden md:flex md:w-60 md:shrink-0 md:sticky md:top-0 md:h-screen border-r border-border bg-card flex-col justify-between overflow-y-auto">
         {renderSidebarBody()}
       </aside>
 
@@ -116,12 +124,7 @@ export function Layout() {
           >
             <Menu className="h-5 w-5" />
           </Button>
-          <div className="flex items-center gap-2">
-            <div className="h-6 w-6 rounded-md bg-primary text-primary-foreground flex items-center justify-center">
-              <Sparkles className="h-3.5 w-3.5" />
-            </div>
-            <span className="font-semibold tracking-tight text-sm">LearnX</span>
-          </div>
+          <LearnXLogo showWordmark className="h-5 w-5" wordmarkClassName="text-sm" />
         </div>
 
         <div className="flex items-center gap-1">

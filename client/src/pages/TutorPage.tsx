@@ -6,7 +6,6 @@ import {
   History,
   Loader2,
   MessageSquarePlus,
-  MessageSquareText,
   Trash2,
 } from 'lucide-react';
 import {
@@ -30,10 +29,17 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { cn } from '@/lib/utils';
+import { FolioIcon } from '@/components/brand/FolioIcon';
+import { usePageMeta } from '@/hooks/usePageMeta';
 
 type ScopeMode = 'all' | 'document' | 'topic';
 
 export function TutorPage() {
+  usePageMeta(
+    'Folio | LearnX',
+    'Ask Folio questions grounded in your uploaded study notes and explore answers with verified page citations.'
+  );
+
   const [searchParams] = useSearchParams();
   const initialSubjectParam = searchParams.get('subjectId') || '';
   const initialTopicParam = searchParams.get('topicId') || '';
@@ -413,15 +419,18 @@ export function TutorPage() {
 
   if (subjects.length === 0) {
     return (
-      <Card className="border-dashed">
-        <CardContent className="py-12 text-center space-y-2">
-          <MessageSquareText className="h-6 w-6 mx-auto text-muted-foreground" />
-          <p className="text-sm font-medium">No subjects yet</p>
-          <p className="text-xs text-muted-foreground">
-            Create a subject and upload PDF notes first to ask the AI Tutor grounded questions.
-          </p>
-        </CardContent>
-      </Card>
+      <section aria-labelledby="folio-title">
+        <h1 id="folio-title" className="sr-only">Folio</h1>
+        <Card className="border-dashed">
+          <CardContent className="py-12 text-center space-y-2">
+            <FolioIcon className="h-7 w-7 mx-auto" />
+            <p className="text-sm font-medium">No subjects yet</p>
+            <p className="text-xs text-muted-foreground">
+              Create a subject and upload PDF notes first to ask Folio grounded questions.
+            </p>
+          </CardContent>
+        </Card>
+      </section>
     );
   }
 
@@ -431,7 +440,10 @@ export function TutorPage() {
       <div className="pb-3.5 border-b border-border space-y-2.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h1 className="text-lg sm:text-xl font-semibold tracking-tight">AI Tutor</h1>
+            <h1 className="flex items-center gap-2 text-lg sm:text-xl font-semibold tracking-tight">
+              <FolioIcon className="h-6 w-6" />
+              Folio
+            </h1>
             <p className="hidden sm:block text-xs text-muted-foreground">
               Answers strictly from your uploaded notes with verified citations.
             </p>
@@ -563,7 +575,7 @@ export function TutorPage() {
         ) : messages.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-4 py-10 space-y-3">
             <div className="h-10 w-10 rounded-full bg-secondary flex items-center justify-center">
-              <MessageSquareText className="h-5 w-5 text-muted-foreground" />
+              <FolioIcon className="h-6 w-6" />
             </div>
             <div className="space-y-1 max-w-md">
               <p className="text-sm font-medium">Ask anything from your notes</p>
@@ -578,10 +590,8 @@ export function TutorPage() {
           messages.map((msg) => {
             const isUser = msg.role === 'user';
             return (
-              <div
-                key={msg.id}
-                className={cn('flex', isUser ? 'justify-end' : 'justify-start')}
-              >
+              <div key={msg.id} className={cn('flex items-end gap-2', isUser ? 'justify-end' : 'justify-start')}>
+                {!isUser && <FolioIcon className="h-6 w-6 mb-1" />}
                 <div
                   className={cn(
                     'max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3',
@@ -646,13 +656,13 @@ export function TutorPage() {
             size="sm"
             disabled={!inputText.trim() || readyDocs.length === 0 || sending}
             className="h-9 rounded-xl px-3.5 shrink-0"
-            title="Ask Tutor (Enter)"
+            title="Ask Folio (Enter)"
           >
             {sending ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <>
-                <span className="hidden sm:inline text-xs font-medium">Ask Tutor</span>
+                <span className="hidden sm:inline text-xs font-medium">Ask Folio</span>
                 <ArrowUp className="h-4 w-4" />
               </>
             )}

@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   Clock,
   Maximize2,
-  MessageSquareText,
   Minimize2,
   X,
   XCircle,
@@ -21,6 +20,7 @@ import {
 } from '@/lib/api';
 import { MarkdownMessage } from '@/components/MarkdownMessage';
 import { SourceCitationSheet } from '@/components/SourceCitationSheet';
+import { FolioIcon } from '@/components/brand/FolioIcon';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -245,8 +245,8 @@ export function QuizPage() {
             </Link>
             <Link to={tutorHref}>
               <Button variant="outline" size="sm">
-                <MessageSquareText className="h-3.5 w-3.5" />
-                Ask Tutor about this topic
+                <FolioIcon className="h-3.5 w-3.5" decorative />
+                Ask Folio about this topic
               </Button>
             </Link>
           </div>
@@ -382,8 +382,8 @@ export function QuizPage() {
                         to={askUrl}
                         className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
                       >
-                        <MessageSquareText className="h-3.5 w-3.5" />
-                        Ask Tutor
+                        <FolioIcon className="h-3.5 w-3.5" decorative />
+                        Ask Folio
                       </Link>
                     </div>
                   </CardContent>

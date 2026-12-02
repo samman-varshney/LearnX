@@ -2,14 +2,13 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
-  Cpu,
   Link2Off,
   RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
-  Users,
 } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Bar,
   BarChart,
@@ -41,8 +40,11 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
+import { usePageMeta } from '@/hooks/usePageMeta';
 
-type AdminTab = 'governance' | 'users';
+type AdminSection = 'ai-config' | 'ai-usage' | 'users' | 'shares';
+
+const adminSections: readonly AdminSection[] = ['ai-config', 'ai-usage', 'users', 'shares'];
 
 function formatDateTime(value: string | null | undefined) {
   if (!value) return 'Never';
@@ -62,7 +64,19 @@ function formatNumber(n: number) {
 
 export function AdminPage() {
   const { user: currentUser } = useAuth();
-  const [activeTab, setActiveTab] = useState<AdminTab>('governance');
+  const [searchParams] = useSearchParams();
+  const sectionParam = searchParams.get('section');
+  const activeSection: AdminSection = adminSections.includes(sectionParam as AdminSection)
+    ? (sectionParam as AdminSection)
+    : 'ai-config';
+  const sectionTitle: Record<AdminSection, string> = {
+    'ai-config': 'AI Provider & Daily Limits',
+    'ai-usage': 'AI Activity',
+    users: 'User Accounts',
+    shares: 'Shared Subject Links',
+  };
+
+  usePageMeta(`${sectionTitle[activeSection]} | LearnX Admin`, 'LearnX administrator workspace.');
 
   // AI Governance state
   const [configData, setConfigData] = useState<AdminAiConfigResponse | null>(null);
@@ -155,14 +169,16 @@ export function AdminPage() {
   }, [debouncedSearch, roleFilter, statusFilter, userPage]);
 
   useEffect(() => {
-    loadGovernance();
-  }, [loadGovernance]);
+    if (activeSection === 'ai-config' || activeSection === 'ai-usage') {
+      loadGovernance();
+    }
+  }, [activeSection, loadGovernance]);
 
   useEffect(() => {
-    if (activeTab === 'users') {
+    if (activeSection === 'users' || activeSection === 'shares') {
       loadUsersAndShares();
     }
-  }, [activeTab, loadUsersAndShares]);
+  }, [activeSection, loadUsersAndShares]);
 
   const selectedProviderMeta = useMemo(
     () => configData?.providers.find((p) => p.id === llmProvider) || null,
@@ -250,46 +266,21 @@ export function AdminPage() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-semibold tracking-tight">Admin Console</h1>
-            <Badge variant="accent">Phase 2</Badge>
-          </div>
+          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Admin Console</p>
+          <h1 className="text-2xl font-semibold tracking-tight">{sectionTitle[activeSection]}</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Runtime LLM governance, UTC-daily student limits, 7-day AI telemetry, and user access control.
+            {activeSection === 'ai-config'
+              ? 'Configure AI providers, fallback models, and daily student quotas.'
+              : activeSection === 'ai-usage'
+              ? 'Review AI calls, token estimates, provider usage, and recent incidents.'
+              : activeSection === 'users'
+              ? 'Search accounts, review aggregate usage, and manage account access.'
+              : 'Review and revoke public subject share links.'}
           </p>
-        </div>
-
-        <div className="inline-flex rounded-lg border border-border bg-card p-1 self-start">
-          <button
-            type="button"
-            onClick={() => setActiveTab('governance')}
-            className={cn(
-              'inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors cursor-pointer',
-              activeTab === 'governance'
-                ? 'bg-secondary text-foreground'
-                : 'text-muted-foreground hover:text-foreground'
-            )}
-          >
-            <Cpu className="h-4 w-4" />
-            AI Provider & Cost Governance
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('users')}
-            className={cn(
-              'inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors cursor-pointer',
-              activeTab === 'users'
-                ? 'bg-secondary text-foreground'
-                : 'text-muted-foreground hover:text-foreground'
-            )}
-          >
-            <Users className="h-4 w-4" />
-            User & Access Management
-          </button>
         </div>
       </div>
 
-      {activeTab === 'governance' ? (
+      {activeSection === 'ai-config' || activeSection === 'ai-usage' ? (
         <div className="space-y-6">
           {govError && (
             <div className="rounded-md border border-red-200 bg-red-50 dark:border-red-900/70 dark:bg-red-950/60 px-4 py-3 text-sm text-red-700 dark:text-red-300">
@@ -302,7 +293,7 @@ export function AdminPage() {
             </div>
           )}
 
-          <Card>
+          {activeSection === 'ai-config' && <Card>
             <CardHeader className="flex flex-row items-start justify-between gap-4">
               <div>
                 <CardTitle>Runtime LLM Configuration & Daily Quotas</CardTitle>
@@ -445,7 +436,7 @@ export function AdminPage() {
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <Label htmlFor="max-tutor">max_tutor_msgs_per_day</Label>
+                      <Label htmlFor="max-tutor">Folio messages per student per day</Label>
                       <Input
                         id="max-tutor"
                         type="number"
@@ -469,10 +460,10 @@ export function AdminPage() {
                 </div>
               </form>
             </CardContent>
-          </Card>
+          </Card>}
 
           {/* 7-Day AI Usage Summary */}
-          <div className="space-y-4">
+          {activeSection === 'ai-usage' && <div className="space-y-4">
             <div>
               <h2 className="text-lg font-semibold tracking-tight">
                 7-Day AI Activity Summary (LLM + Embeddings)
@@ -741,14 +732,14 @@ export function AdminPage() {
                 </CardContent>
               </Card>
             </div>
-          </div>
+          </div>}
         </div>
       ) : (
         <div className="space-y-6">
           <div className="rounded-md border border-border bg-secondary/40 px-4 py-2.5 text-xs text-muted-foreground flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 shrink-0" />
             <span>
-              Privacy guardrail active: User Management exposes account status, aggregate usage counts, and public share links only. Private student <code className="font-mono">tutor_messages</code> are never exposed.
+              Privacy guardrail active: Admin views expose account status, aggregate usage counts, and public share links only. Private student <code className="font-mono">tutor_messages</code> are never exposed.
             </span>
           </div>
 
@@ -763,7 +754,7 @@ export function AdminPage() {
             </div>
           )}
 
-          <Card>
+          {activeSection === 'users' && <Card>
             <CardHeader>
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div>
@@ -931,9 +922,9 @@ export function AdminPage() {
                 </div>
               )}
             </CardContent>
-          </Card>
+          </Card>}
 
-          <Card>
+          {activeSection === 'shares' && <Card>
             <CardHeader>
               <CardTitle>Public Subject Share Links (`share_token`)</CardTitle>
               <CardDescription>
@@ -985,7 +976,7 @@ export function AdminPage() {
                 </div>
               )}
             </CardContent>
-          </Card>
+          </Card>}
         </div>
       )}
     </div>

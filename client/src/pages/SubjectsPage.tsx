@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { usePageMeta } from '@/hooks/usePageMeta';
 
 export function SubjectsPage() {
   const cached = getCachedApiData<{ subjects: Subject[] }>('/api/subjects', 60000);
@@ -24,6 +25,11 @@ export function SubjectsPage() {
   const [description, setDescription] = useState('');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  usePageMeta(
+    'Subjects | LearnX',
+    'Organize PDFs, courses, and study topics in your LearnX study workspace.'
+  );
 
   async function loadSubjects(forceRefresh = false) {
     try {

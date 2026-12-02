@@ -11,7 +11,6 @@ import {
   History,
   Loader2,
   Maximize2,
-  MessageSquareText,
   MoreVertical,
   Pencil,
   Play,
@@ -21,6 +20,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { FolioIcon } from '@/components/brand/FolioIcon';
 import {
   apiRequest,
   cachedApiRequest,
@@ -540,9 +540,9 @@ export function SubjectWorkspacePage() {
             </Button>
             <Link to={`/tutor?subjectId=${subject.id}`}>
               <Button variant="outline" size="sm">
-                <MessageSquareText className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Ask Tutor</span>
-                <span className="sm:hidden">Tutor</span>
+                <FolioIcon className="h-3.5 w-3.5" decorative />
+                <span className="hidden sm:inline">Ask Folio</span>
+                <span className="sm:hidden">Folio</span>
               </Button>
             </Link>
           </div>
@@ -925,8 +925,8 @@ export function SubjectWorkspacePage() {
                                 }}
                                 className="w-full flex items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium hover:bg-secondary cursor-pointer"
                               >
-                                <MessageSquareText className="h-3.5 w-3.5 text-muted-foreground" />
-                                Ask AI Tutor
+                                <FolioIcon className="h-3.5 w-3.5" decorative />
+                                Ask Folio
                               </button>
                               <button
                                 type="button"
