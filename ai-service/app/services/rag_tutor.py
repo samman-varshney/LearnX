@@ -120,10 +120,11 @@ def answer_tutor_query(
             f"Active LLM provider '{runtime_cfg.llm_provider}' is not configured. Check API key settings."
         )
 
-    est_tokens = estimate_tokens_from_texts([cleaned_query])
+    embed_text = cleaned_query[:6000]
+    est_tokens = estimate_tokens_from_texts([embed_text])
     embed_started = time.perf_counter()
     try:
-        query_vec = embed_query(cleaned_query, app_settings=runtime_cfg)
+        query_vec = embed_query(embed_text, app_settings=runtime_cfg)
         log_ai_usage(
             user_id=user_id,
             call_type="embedding",
@@ -158,6 +159,11 @@ def answer_tutor_query(
         )
         raise
 
+    retrieval_top_k = (
+        max(runtime_cfg.rag_top_k, 16)
+        if len(cleaned_query) > 800
+        else runtime_cfg.rag_top_k
+    )
     candidates = _search_scoped_chunks(
         user_id=user_id,
         subject_id=subject_id,
@@ -165,7 +171,7 @@ def answer_tutor_query(
         document_id=document_id,
         page_start=page_start,
         page_end=page_end,
-        top_k=runtime_cfg.rag_top_k,
+        top_k=retrieval_top_k,
     )
 
     top_similarity = max((c["similarity"] for c in candidates), default=0.0)
@@ -194,7 +200,8 @@ def answer_tutor_query(
                 "1. Every factual statement must include an inline citation like [1] or [1][2] referring to the excerpt numbers.\n"
                 "2. Do NOT use outside knowledge, invent facts, or guess beyond what the excerpts state.\n"
                 "3. If the provided excerpts do not contain enough information to answer the question, state clearly that your uploaded notes in this scope do not cover it.\n"
-                "4. Keep the explanation structured, clear, and easy to study from.",
+                "4. Keep the explanation structured, clear, and easy to study from.\n"
+                "5. If the student shares quiz question(s) with options and a marked correct answer, explain every question clearly and explain why the marked answer is correct based on the excerpts.",
             ),
             (
                 "human",

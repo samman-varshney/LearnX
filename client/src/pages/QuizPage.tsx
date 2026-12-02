@@ -18,6 +18,13 @@ import {
   type QuizData,
   type SourceCitation,
 } from '@/lib/api';
+import {
+  exitAppFullscreen,
+  getFullscreenElement,
+  isFullscreenSupported,
+  requestAppFullscreen,
+  subscribeFullscreenChange,
+} from '@/lib/fullscreen';
 import { MarkdownMessage } from '@/components/MarkdownMessage';
 import { SourceCitationSheet } from '@/components/SourceCitationSheet';
 import { FolioIcon } from '@/components/brand/FolioIcon';
@@ -34,6 +41,22 @@ function formatDuration(totalSec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+function formatQuestionForFolio(
+  item: QuizAttempt['results'][number],
+  questionNumber?: number
+): string {
+  const heading =
+    questionNumber !== undefined ? `Q${questionNumber}. ${item.question}` : `"${item.question}"`;
+  const formattedOptions = item.options
+    .map((opt, oIdx) => {
+      const label = OPTION_LETTERS[oIdx] ?? String(oIdx + 1);
+      const marker = oIdx === item.correctIndex ? ' [Correct Answer]' : '';
+      return `${label}) ${opt}${marker}`;
+    })
+    .join('\n');
+  return `${heading}\n${formattedOptions}`;
+}
+
 export function QuizPage() {
   const { quizId, attemptId } = useParams<{ quizId?: string; attemptId?: string }>();
   const navigate = useNavigate();
@@ -47,29 +70,21 @@ export function QuizPage() {
   const [currentIdx, setCurrentIdx] = useState(0);
   const [selected, setSelected] = useState<number[]>([]);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [isFullscreen, setIsFullscreen] = useState<boolean>(
-    typeof document !== 'undefined' && Boolean(document.fullscreenElement)
-  );
+  const fullscreenSupported = isFullscreenSupported();
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() => Boolean(getFullscreenElement()));
   const [activeCitation, setActiveCitation] = useState<SourceCitation | null>(null);
 
   const exitFullscreenSafely = useCallback(() => {
-    if (typeof document !== 'undefined' && document.fullscreenElement) {
-      document.exitFullscreen?.().catch(() => {});
-    }
+    exitAppFullscreen();
   }, []);
 
   const enterFullscreenSafely = useCallback(() => {
-    if (typeof document !== 'undefined' && !document.fullscreenElement) {
-      document.documentElement.requestFullscreen?.().catch(() => {});
-    }
+    void requestAppFullscreen();
   }, []);
 
   useEffect(() => {
-    const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
-    };
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    setIsFullscreen(Boolean(getFullscreenElement()));
+    return subscribeFullscreenChange(setIsFullscreen);
   }, []);
 
   useEffect(() => {
@@ -228,13 +243,21 @@ export function QuizPage() {
 
   // Results & Review View (shown after submission or when opening an attempt)
   if (attempt) {
-    const tutorHref = attempt.topicId
-      ? `/tutor?subjectId=${attempt.subjectId}&topicId=${attempt.topicId}`
-      : `/tutor?subjectId=${attempt.subjectId}`;
+    const uniqueTopicIds = Array.from(
+      new Set(attempt.results.map((r) => r.topicId).filter(Boolean))
+    );
+    const quizScopeTopicId =
+      uniqueTopicIds.length === 1 ? uniqueTopicIds[0] : uniqueTopicIds.length === 0 ? attempt.topicId : null;
+    const tutorHref = quizScopeTopicId
+      ? `/tutor?subjectId=${attempt.subjectId}&topicId=${quizScopeTopicId}&new=1`
+      : `/tutor?subjectId=${attempt.subjectId}&new=1`;
+    const quizTutorPrompt = `Explain every question from this quiz (${attempt.topicTitle}) and why its marked answer is correct:\n\n${attempt.results
+      .map((item, idx) => formatQuestionForFolio(item, idx + 1))
+      .join('\n\n')}`;
 
     return (
-      <div className="min-h-screen bg-background text-foreground">
-        <div className="max-w-3xl mx-auto px-6 py-10 space-y-8">
+      <div className="min-h-dvh bg-background text-foreground">
+        <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Link
               to={`/subjects/${attempt.subjectId}`}
@@ -243,10 +266,13 @@ export function QuizPage() {
               <ArrowLeft className="h-3.5 w-3.5" />
               Back to Subject
             </Link>
-            <Link to={tutorHref}>
+            <Link
+              to={tutorHref}
+              state={{ tutorPrompt: quizTutorPrompt, newThread: true }}
+            >
               <Button variant="outline" size="sm">
                 <FolioIcon className="h-3.5 w-3.5" decorative />
-                Ask Folio about this topic
+                Ask Folio about quiz
               </Button>
             </Link>
           </div>
@@ -293,13 +319,10 @@ export function QuizPage() {
           {/* Question-by-question review */}
           <div className="space-y-4">
             {attempt.results.map((item, idx) => {
-              const formattedOptions = item.options
-                .map((opt, oIdx) => `${OPTION_LETTERS[oIdx]}) ${opt}`)
-                .join('\n');
-              const tutorPrompt = `Explain this question from my notes:\n"${item.question}"\n\nOptions:\n${formattedOptions}`;
+              const tutorPrompt = `Explain this question from my notes and why the marked answer is correct:\n\n${formatQuestionForFolio(item)}`;
               const askUrl = `/tutor?subjectId=${attempt.subjectId}${
                 item.topicId ? `&topicId=${item.topicId}` : ''
-              }&q=${encodeURIComponent(tutorPrompt)}`;
+              }&new=1`;
 
               return (
                 <Card key={item.questionIndex} className="overflow-hidden">
@@ -380,6 +403,7 @@ export function QuizPage() {
 
                       <Link
                         to={askUrl}
+                        state={{ tutorPrompt, newThread: true }}
                         className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
                       >
                         <FolioIcon className="h-3.5 w-3.5" decorative />
@@ -410,9 +434,9 @@ export function QuizPage() {
   const currentChoice = selected[currentIdx];
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col">
+    <div className="min-h-dvh bg-background text-foreground flex flex-col">
       {/* Minimal Header */}
-      <header className="h-14 px-6 border-b border-border flex items-center justify-between gap-4 shrink-0">
+      <header className="h-14 px-4 sm:px-6 border-b border-border flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <span className="text-sm font-medium truncate">{activeQuiz.topicTitle}</span>
           <span className="text-xs text-muted-foreground tabular-nums shrink-0">
@@ -425,21 +449,23 @@ export function QuizPage() {
             <Clock className="h-3.5 w-3.5" />
             {formatDuration(elapsedSec)}
           </span>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() =>
-              isFullscreen ? exitFullscreenSafely() : enterFullscreenSafely()
-            }
-            title={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-            aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-          >
-            {isFullscreen ? (
-              <Minimize2 className="h-4 w-4 text-muted-foreground" />
-            ) : (
-              <Maximize2 className="h-4 w-4 text-muted-foreground" />
-            )}
-          </Button>
+          {fullscreenSupported && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() =>
+                isFullscreen ? exitFullscreenSafely() : enterFullscreenSafely()
+              }
+              title={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-4 w-4 text-muted-foreground" />
+              ) : (
+                <Maximize2 className="h-4 w-4 text-muted-foreground" />
+              )}
+            </Button>
+          )}
           <Button variant="ghost" size="sm" onClick={handleExitQuiz}>
             <X className="h-4 w-4" />
             Exit
@@ -456,15 +482,15 @@ export function QuizPage() {
       </div>
 
       {/* Centered Single-Question Canvas */}
-      <main className="flex-1 flex flex-col items-center justify-center px-6 py-8">
+      <main className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-6 sm:py-8">
         <div className="w-full max-w-2xl space-y-6">
-          {!isFullscreen && (
-            <div className="flex items-center justify-between rounded-lg border border-border bg-card px-4 py-2.5 text-xs text-muted-foreground">
+          {fullscreenSupported && !isFullscreen && (
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-2.5 text-xs text-muted-foreground">
               <span>Fullscreen keeps your focus distraction-free.</span>
               <Button
                 variant="outline"
                 size="sm"
-                className="h-7 text-xs"
+                className="h-7 text-xs shrink-0"
                 onClick={enterFullscreenSafely}
               >
                 <Maximize2 className="h-3 w-3" />

@@ -22,6 +22,11 @@ import {
 } from 'lucide-react';
 import { FolioIcon } from '@/components/brand/FolioIcon';
 import {
+  exitAppFullscreen,
+  isFullscreenSupported,
+  requestAppFullscreen,
+} from '@/lib/fullscreen';
+import {
   apiRequest,
   cachedApiRequest,
   getCachedApiData,
@@ -443,9 +448,7 @@ export function SubjectWorkspacePage() {
     if (!quizTopic || generatingQuiz) return;
 
     // Trigger browser fullscreen synchronously inside user click gesture
-    if (typeof document !== 'undefined' && !document.fullscreenElement) {
-      document.documentElement.requestFullscreen?.().catch(() => {});
-    }
+    void requestAppFullscreen();
 
     setGeneratingQuiz(true);
     setQuizError(null);
@@ -464,9 +467,7 @@ export function SubjectWorkspacePage() {
       setQuizTopic(null);
       navigate(`/quiz/${res.quiz.id}`);
     } catch (err) {
-      if (typeof document !== 'undefined' && document.fullscreenElement) {
-        document.exitFullscreen?.().catch(() => {});
-      }
+      exitAppFullscreen();
       setQuizError(err instanceof Error ? err.message : 'Failed to generate quiz');
     } finally {
       setGeneratingQuiz(false);
@@ -538,7 +539,7 @@ export function SubjectWorkspacePage() {
               <span className="hidden sm:inline">Quiz History</span>
               <span className="sm:hidden">History</span>
             </Button>
-            <Link to={`/tutor?subjectId=${subject.id}`}>
+            <Link to={`/tutor?subjectId=${subject.id}&new=1`} state={{ newThread: true }}>
               <Button variant="outline" size="sm">
                 <FolioIcon className="h-3.5 w-3.5" decorative />
                 <span className="hidden sm:inline">Ask Folio</span>
@@ -920,7 +921,8 @@ export function SubjectWorkspacePage() {
                                 onClick={() => {
                                   setOpenMenuTopicId(null);
                                   navigate(
-                                    `/tutor?subjectId=${subject.id}&topicId=${topic.id}`
+                                    `/tutor?subjectId=${subject.id}&topicId=${topic.id}&new=1`,
+                                    { state: { newThread: true } }
                                   );
                                 }}
                                 className="w-full flex items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium hover:bg-secondary cursor-pointer"
@@ -1107,7 +1109,11 @@ export function SubjectWorkspacePage() {
 
             <div className="rounded-md bg-secondary/50 px-3.5 py-2.5 text-xs text-muted-foreground flex items-center gap-2">
               <Maximize2 className="h-3.5 w-3.5 shrink-0" />
-              <span>Enters distraction-free fullscreen mode during the quiz.</span>
+              <span>
+                {isFullscreenSupported()
+                  ? 'Enters distraction-free fullscreen mode during the quiz.'
+                  : 'Enters distraction-free focus mode during the quiz.'}
+              </span>
             </div>
 
             {quizError && (
@@ -1134,7 +1140,7 @@ export function SubjectWorkspacePage() {
                 ) : (
                   <>
                     <Play className="h-3.5 w-3.5" />
-                    Start Fullscreen Quiz
+                    {isFullscreenSupported() ? 'Start Fullscreen Quiz' : 'Start Quiz'}
                   </>
                 )}
               </Button>

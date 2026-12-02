@@ -303,8 +303,8 @@ router.post(
     if (!content) {
       throw httpError(400, 'Message content cannot be empty.');
     }
-    if (content.length > 2000) {
-      throw httpError(400, 'Message must be 2000 characters or fewer.');
+    if (content.length > 15000) {
+      throw httpError(400, 'Message must be 15000 characters or fewer.');
     }
 
     const sessionRow = await fetchSessionById(sessionId, req.user.id);

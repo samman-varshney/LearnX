@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import {
   ArrowUp,
   BookOpen,
@@ -40,10 +40,21 @@ export function TutorPage() {
     'Ask Folio questions grounded in your uploaded study notes and explore answers with verified page citations.'
   );
 
+  const location = useLocation();
   const [searchParams] = useSearchParams();
+  const locationState = location.state as { tutorPrompt?: string; newThread?: boolean } | null;
   const initialSubjectParam = searchParams.get('subjectId') || '';
+  const initialDocumentParam = searchParams.get('documentId') || '';
   const initialTopicParam = searchParams.get('topicId') || '';
-  const initialQueryParam = searchParams.get('q') || '';
+  const initialQueryParam = locationState?.tutorPrompt ?? searchParams.get('q') ?? '';
+  const shouldStartNewThread = Boolean(
+    locationState?.newThread ||
+      searchParams.get('new') === '1' ||
+      initialSubjectParam ||
+      initialDocumentParam ||
+      initialTopicParam ||
+      initialQueryParam
+  );
 
   const cachedSubjects = getCachedApiData<{ subjects: Subject[] }>('/api/subjects', 60000);
   const [subjects, setSubjects] = useState<Subject[]>(cachedSubjects?.subjects ?? []);
@@ -59,9 +70,9 @@ export function TutorPage() {
   const [quota, setQuota] = useState<QuotaInfo | null>(null);
 
   const [scopeMode, setScopeMode] = useState<ScopeMode>(
-    initialTopicParam ? 'topic' : 'all'
+    initialTopicParam ? 'topic' : initialDocumentParam ? 'document' : 'all'
   );
-  const [scopeDocumentId, setScopeDocumentId] = useState('');
+  const [scopeDocumentId, setScopeDocumentId] = useState(initialDocumentParam);
   const [scopeTopicId, setScopeTopicId] = useState(initialTopicParam);
 
   const [inputText, setInputText] = useState(initialQueryParam);
@@ -74,7 +85,41 @@ export function TutorPage() {
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const consumedDeepLinkRef = useRef(false);
+  const deepLinkPendingRef = useRef(shouldStartNewThread);
+  const sendingRef = useRef(false);
+  const skipLoadSessionIdRef = useRef<string | null>(null);
+  const lastLocationKeyRef = useRef(location.key);
+
+  // Handle subsequent navigations to /tutor while component stays mounted
+  useEffect(() => {
+    if (lastLocationKeyRef.current === location.key) return;
+    lastLocationKeyRef.current = location.key;
+    skipLoadSessionIdRef.current = null;
+    setError(null);
+
+    if (shouldStartNewThread) {
+      deepLinkPendingRef.current = true;
+      if (initialSubjectParam) {
+        setSelectedSubjectId(initialSubjectParam);
+      }
+      setScopeMode(initialTopicParam ? 'topic' : initialDocumentParam ? 'document' : 'all');
+      setScopeTopicId(initialTopicParam);
+      setScopeDocumentId(initialDocumentParam);
+      setActiveSession(null);
+      setMessages([]);
+      setInputText(initialQueryParam);
+    } else {
+      deepLinkPendingRef.current = false;
+      setInputText('');
+    }
+  }, [
+    location.key,
+    shouldStartNewThread,
+    initialSubjectParam,
+    initialDocumentParam,
+    initialTopicParam,
+    initialQueryParam,
+  ]);
 
   const readyDocs = useMemo(
     () => documents.filter((d) => d.status === 'ready'),
@@ -115,36 +160,73 @@ export function TutorPage() {
     };
   }, [initialSubjectParam]);
 
-  const loadSubjectContextAndSessions = useCallback(
-    async (subjectId: string) => {
-      if (!subjectId) return;
+  const fetchAllSubjectTopics = useCallback(async (subjectId: string): Promise<Topic[]> => {
+    const firstPage = await cachedApiRequest<PaginatedTopicsResponse>(
+      `/api/topics/subject/${subjectId}?page=1&limit=50`
+    );
+    const allTopics = [...firstPage.topics];
+    const totalPages = firstPage.pagination?.totalPages ?? 1;
+    if (totalPages > 1) {
+      const restPages = await Promise.all(
+        Array.from({ length: totalPages - 1 }, (_, i) =>
+          cachedApiRequest<PaginatedTopicsResponse>(
+            `/api/topics/subject/${subjectId}?page=${i + 2}&limit=50`
+          )
+        )
+      );
+      for (const pageRes of restPages) {
+        allTopics.push(...pageRes.topics);
+      }
+    }
+    return allTopics;
+  }, []);
+
+  useEffect(() => {
+    if (!selectedSubjectId) return;
+    let cancelled = false;
+
+    async function loadSubjectContextAndSessions() {
       setError(null);
       try {
-        const [docsRes, topicsRes, sessRes] = await Promise.all([
+        const [docsRes, allTopics, sessRes] = await Promise.all([
           cachedApiRequest<{ documents: StudyDocument[] }>(
-            `/api/documents/subject/${subjectId}`
+            `/api/documents/subject/${selectedSubjectId}`
           ),
-          cachedApiRequest<PaginatedTopicsResponse>(
-            `/api/topics/subject/${subjectId}?page=1&limit=50`
-          ),
+          fetchAllSubjectTopics(selectedSubjectId),
           cachedApiRequest<{ sessions: TutorSession[]; quota: QuotaInfo }>(
-            `/api/tutor/sessions?subjectId=${subjectId}`
+            `/api/tutor/sessions?subjectId=${selectedSubjectId}`
           ),
         ]);
+        if (cancelled) return;
+
         setDocuments(docsRes.documents);
-        setTopics(topicsRes.topics);
+        setTopics(allTopics);
         setSessions(sessRes.sessions);
         setQuota(sessRes.quota);
 
-        if (!consumedDeepLinkRef.current && (initialTopicParam || initialQueryParam)) {
-          consumedDeepLinkRef.current = true;
+        if (deepLinkPendingRef.current) {
           if (initialTopicParam) {
-            const matchedTopic = topicsRes.topics.find((t) => t.id === initialTopicParam);
-            if (matchedTopic) {
-              setScopeMode('topic');
-              setScopeTopicId(matchedTopic.id);
-              setScopeDocumentId(matchedTopic.documentId);
+            const matchedTopic = allTopics.find((t) => t.id === initialTopicParam);
+            setScopeMode('topic');
+            setScopeTopicId(matchedTopic ? matchedTopic.id : initialTopicParam);
+            setScopeDocumentId(matchedTopic ? matchedTopic.documentId : '');
+          } else if (initialDocumentParam) {
+            const matchedDoc = docsRes.documents.find(
+              (d) => d.id === initialDocumentParam && d.status === 'ready'
+            );
+            if (matchedDoc) {
+              setScopeMode('document');
+              setScopeDocumentId(matchedDoc.id);
+              setScopeTopicId('');
+            } else {
+              setScopeMode('all');
+              setScopeDocumentId('');
+              setScopeTopicId('');
             }
+          } else {
+            setScopeMode('all');
+            setScopeDocumentId('');
+            setScopeTopicId('');
           }
           setActiveSession(null);
           setMessages([]);
@@ -169,22 +251,33 @@ export function TutorPage() {
           setMessages([]);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load tutor context');
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Failed to load tutor context');
+        }
       }
-    },
-    [initialTopicParam, initialQueryParam]
-  );
-
-  useEffect(() => {
-    if (selectedSubjectId) {
-      loadSubjectContextAndSessions(selectedSubjectId);
     }
-  }, [selectedSubjectId, loadSubjectContextAndSessions]);
+
+    loadSubjectContextAndSessions();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    selectedSubjectId,
+    fetchAllSubjectTopics,
+    initialTopicParam,
+    initialDocumentParam,
+    location.key,
+  ]);
 
   // Load messages whenever activeSession changes
   useEffect(() => {
     if (!activeSession) {
-      setMessages([]);
+      if (!sendingRef.current) {
+        setMessages([]);
+      }
+      return;
+    }
+    if (sendingRef.current && skipLoadSessionIdRef.current === activeSession.id) {
       return;
     }
     const msgPath = `/api/tutor/sessions/${activeSession.id}/messages`;
@@ -273,6 +366,7 @@ export function TutorPage() {
   }
 
   function handleScopeModeChange(nextMode: ScopeMode) {
+    deepLinkPendingRef.current = false;
     setScopeMode(nextMode);
     let nextDoc = '';
     let nextTopic = '';
@@ -288,6 +382,8 @@ export function TutorPage() {
   }
 
   function handleStartNewThread() {
+    deepLinkPendingRef.current = false;
+    skipLoadSessionIdRef.current = null;
     setActiveSession(null);
     setMessages([]);
     setThreadsOpen(false);
@@ -295,6 +391,8 @@ export function TutorPage() {
   }
 
   function handleSelectSession(sess: TutorSession) {
+    deepLinkPendingRef.current = false;
+    skipLoadSessionIdRef.current = null;
     setActiveSession(sess);
     if (sess.scopeTopicId) {
       setScopeMode('topic');
@@ -332,8 +430,22 @@ export function TutorPage() {
     const content = inputText.trim();
     if (!content || !selectedSubjectId || sending) return;
 
+    const tempUserId = `temp-user-${Date.now()}`;
+    const optimisticUserMessage: TutorMessage = {
+      id: tempUserId,
+      sessionId: activeSession?.id || 'pending',
+      role: 'user',
+      content,
+      citations: [],
+      createdAt: new Date().toISOString(),
+    };
+
+    deepLinkPendingRef.current = false;
+    sendingRef.current = true;
     setSending(true);
     setError(null);
+    setInputText('');
+    setMessages((prev) => [...prev, optimisticUserMessage]);
     const scopePayload = getEffectiveScopePayload();
 
     try {
@@ -347,6 +459,7 @@ export function TutorPage() {
           }),
         });
         targetSession = created.session;
+        skipLoadSessionIdRef.current = targetSession.id;
         setActiveSession(targetSession);
       }
 
@@ -364,17 +477,25 @@ export function TutorPage() {
       });
 
       invalidateApiCache('/api/tutor/sessions');
-      setInputText('');
+      invalidateApiCache(`/api/tutor/sessions/${res.session.id}/messages`);
+      skipLoadSessionIdRef.current = res.session.id;
       setActiveSession(res.session);
       setQuota(res.quota);
-      setMessages((prev) => [...prev, res.userMessage, res.assistantMessage]);
+      setMessages((prev) => [
+        ...prev.filter((m) => m.id !== tempUserId),
+        res.userMessage,
+        res.assistantMessage,
+      ]);
       setSessions((prev) => {
         const without = prev.filter((s) => s.id !== res.session.id);
         return [res.session, ...without];
       });
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
+      setInputText((prev) => prev || content);
       setError(err instanceof Error ? err.message : 'Failed to get tutor response');
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   }
@@ -479,7 +600,7 @@ export function TutorPage() {
           <select
             value={selectedSubjectId}
             onChange={(e) => {
-              consumedDeepLinkRef.current = true;
+              deepLinkPendingRef.current = false;
               setSelectedSubjectId(e.target.value);
               setScopeMode('all');
               setScopeDocumentId('');
@@ -528,6 +649,7 @@ export function TutorPage() {
             <select
               value={scopeDocumentId}
               onChange={(e) => {
+                deepLinkPendingRef.current = false;
                 setScopeDocumentId(e.target.value);
                 syncScopeToActiveSession('document', e.target.value, '');
               }}
@@ -546,6 +668,7 @@ export function TutorPage() {
             <select
               value={scopeTopicId}
               onChange={(e) => {
+                deepLinkPendingRef.current = false;
                 const tId = e.target.value;
                 const t = topics.find((item) => item.id === tId);
                 setScopeTopicId(tId);
@@ -612,8 +735,9 @@ export function TutorPage() {
         )}
 
         {sending && (
-          <div className="flex justify-start">
-            <div className="rounded-2xl border border-border bg-card px-4 py-3 text-xs text-muted-foreground inline-flex items-center gap-2">
+          <div className="flex items-end gap-2 justify-start">
+            <FolioIcon className="h-6 w-6 mb-1" />
+            <div className="rounded-2xl rounded-bl-sm border border-border bg-card px-4 py-3 text-xs text-muted-foreground inline-flex items-center gap-2">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               Searching your notes & verifying citations...
             </div>
@@ -639,11 +763,11 @@ export function TutorPage() {
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                handleSend();
+                if (!sending) handleSend();
               }
             }}
             rows={1}
-            disabled={readyDocs.length === 0 || sending}
+            disabled={readyDocs.length === 0}
             placeholder={
               readyDocs.length === 0
                 ? 'Upload a PDF to this subject first...'

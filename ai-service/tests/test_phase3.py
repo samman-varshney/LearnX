@@ -90,6 +90,50 @@ def test_rag_tutor_refuses_below_similarity_threshold():
         mock_llm.assert_not_called()
 
 
+def test_rag_tutor_expands_retrieval_for_long_quiz_prompt():
+    cfg = Settings(
+        database_url="",
+        llm_provider="gemini",
+        llm_api_key="test-key",
+        embedding_api_key="test-key",
+        rag_similarity_threshold=0.45,
+        rag_top_k=6,
+    )
+    long_quiz_prompt = "Explain every question from this quiz:\n" + ("Q. Sample question?\nA) One [Correct Answer]\n" * 30)
+    fake_msg = type("Msg", (), {"content": "Question explanation grounded in notes [1]."})()
+    fake_telemetry = {
+        "provider": "gemini",
+        "model": "gemini-3.8-flash",
+        "status": "success",
+        "fallback_count": 0,
+        "error_count": 0,
+        "prompt_tokens": 120,
+        "completion_tokens": 40,
+        "estimated_tokens": 160,
+        "is_token_estimated": False,
+        "duration_ms": 150,
+        "error_message": None,
+    }
+
+    with (
+        patch("app.services.rag_tutor.get_runtime_settings", return_value=(cfg, "env")),
+        patch("app.services.rag_tutor.embed_query", return_value=[0.1] * 768) as mock_embed,
+        patch("app.services.rag_tutor._search_scoped_chunks", return_value=SAMPLE_CHUNKS) as mock_search,
+        patch("app.services.rag_tutor.log_ai_usage"),
+        patch("app.services.rag_tutor.invoke_with_telemetry", return_value=(fake_msg, fake_telemetry)),
+    ):
+        res = answer_tutor_query(
+            user_id="user-1",
+            subject_id="subj-1",
+            query_text=long_quiz_prompt,
+        )
+
+    assert len(mock_embed.call_args[0][0]) <= 6000
+    assert mock_search.call_args.kwargs["top_k"] == 16
+    assert res["answeredFromNotes"] is True
+    assert len(res["citations"]) == 1
+
+
 def test_quiz_generator_maps_integer_refs_deterministically():
     cfg = Settings(
         database_url="",
