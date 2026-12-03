@@ -286,20 +286,6 @@ export interface Topic {
   nextReviewDate: string | null;
 }
 
-export interface RevisionTopic extends Topic {
-  subjectTitle: string;
-  reviewState: 'overdue' | 'due' | 'new';
-}
-
-export interface RevisionQueueResponse {
-  dueTopics: RevisionTopic[];
-  summary: {
-    dueCount: number;
-    overdueCount: number;
-    newCount: number;
-  };
-}
-
 export interface TopicChunk {
   id: string;
   pageNumber: number;

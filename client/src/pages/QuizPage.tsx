@@ -199,7 +199,6 @@ export function QuizPage() {
       invalidateApiCache('/api/subjects');
       invalidateApiCache(`/api/topics/subject/${quiz.subjectId}`);
       invalidateApiCache(`/api/quizzes/subject/${quiz.subjectId}`);
-      invalidateApiCache('/api/revision');
       exitFullscreenSafely();
       setAttempt(res.attempt);
     } catch (err) {

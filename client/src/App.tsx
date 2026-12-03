@@ -9,7 +9,6 @@ import { SubjectWorkspacePage } from '@/pages/SubjectWorkspacePage';
 import { QuizPage } from '@/pages/QuizPage';
 import { TutorPage } from '@/pages/TutorPage';
 import { PhasePlaceholderPage } from '@/pages/PhasePlaceholderPage';
-import { RevisionPage } from '@/pages/RevisionPage';
 import { AdminPage } from '@/pages/AdminPage';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -113,7 +112,11 @@ export function App() {
                 path="/revision"
                 element={
                   <StudentRoute>
-                    <RevisionPage />
+                    <PhasePlaceholderPage
+                      title="Daily Revision Queue"
+                      phase="Phase 4"
+                      description="SM-2 spaced-repetition scheduler prioritizing overdue and due-today topics with 5-MCQ recall sessions."
+                    />
                   </StudentRoute>
                 }
               />

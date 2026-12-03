@@ -3,11 +3,7 @@ import { query, withTransaction } from '../config/db.js';
 import { requireAuth, requireStudent } from '../middleware/auth.js';
 import { generateQuizWithAi } from '../services/aiClient.js';
 import { enforceDailyQuota, getAiConfig, getDailyUsageCount } from '../services/governance.js';
-import {
-  computeMasteryStatus,
-  computeNextReview,
-  computeUpdatedMastery,
-} from '../services/mastery.js';
+import { computeMasteryStatus, computeUpdatedMastery } from '../services/mastery.js';
 import { asyncHandler, httpError } from '../utils/http.js';
 
 const router = Router();
@@ -367,7 +363,7 @@ router.post(
         if (topicExists.rowCount === 0) continue;
 
         const existingRes = await client.query(
-          `SELECT mastery_score, attempts_count, easiness_factor, interval_days, repetitions
+          `SELECT mastery_score, attempts_count
            FROM user_topic_progress
            WHERE user_id = $1 AND topic_id = $2`,
           [req.user.id, bucket.topicId]
@@ -378,40 +374,19 @@ router.post(
         const prevAttempts = prev ? Number(prev.attempts_count ?? 0) : 0;
         const newMastery = computeUpdatedMastery(oldMastery, prevAttempts, newScore);
         const newStatus = computeMasteryStatus(newMastery);
-        const review = computeNextReview({
-          scorePercent: newScore,
-          easinessFactor: prev?.easiness_factor,
-          intervalDays: prev?.interval_days,
-          repetitions: prev?.repetitions,
-        });
 
         await client.query(
           `INSERT INTO user_topic_progress (
              user_id, subject_id, topic_id, mastery_score, status,
-             attempts_count, easiness_factor, interval_days, repetitions,
-             next_review_date, last_reviewed_at
+             attempts_count, last_reviewed_at
            )
-           VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9::date, NOW())
+           VALUES ($1, $2, $3, $4, $5, 1, NOW())
            ON CONFLICT (user_id, topic_id) DO UPDATE SET
              mastery_score = EXCLUDED.mastery_score,
              status = EXCLUDED.status,
              attempts_count = user_topic_progress.attempts_count + 1,
-             easiness_factor = EXCLUDED.easiness_factor,
-             interval_days = EXCLUDED.interval_days,
-             repetitions = EXCLUDED.repetitions,
-             next_review_date = EXCLUDED.next_review_date,
              last_reviewed_at = NOW()`,
-          [
-            req.user.id,
-            quizRow.subject_id,
-            bucket.topicId,
-            newMastery,
-            newStatus,
-            review.easinessFactor,
-            review.intervalDays,
-            review.repetitions,
-            review.nextReviewDate,
-          ]
+          [req.user.id, quizRow.subject_id, bucket.topicId, newMastery, newStatus]
         );
 
         topicDeltas.push({
@@ -421,7 +396,6 @@ router.post(
           newMastery,
           delta: newMastery - oldMastery,
           status: newStatus,
-          nextReviewDate: review.nextReviewDate,
         });
       }
 

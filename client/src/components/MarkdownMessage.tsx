@@ -11,8 +11,6 @@ interface MarkdownMessageProps {
   content: string;
   citations?: SourceCitation[];
   onSelectCitation?: (citation: SourceCitation) => void;
-  isLoading?: boolean;
-  loadingText?: string;
   className?: string;
 }
 
@@ -122,8 +120,6 @@ export function MarkdownMessage({
   content,
   citations = [],
   onSelectCitation,
-  isLoading = false,
-  loadingText = 'Preparing response...',
   className,
 }: MarkdownMessageProps) {
   const citationMap = useMemo(() => {
@@ -140,14 +136,6 @@ export function MarkdownMessage({
   }, [citationMap]);
 
   const normalizedContent = useMemo(() => normalizeMathDelimiters(content), [content]);
-
-  if (isLoading) {
-    return (
-      <div className={cn('text-sm leading-relaxed text-muted-foreground', className)} role="status">
-        {loadingText}
-      </div>
-    );
-  }
 
   return (
     <div className={cn('text-sm leading-relaxed space-y-2.5 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0', className)}>
@@ -225,7 +213,6 @@ export function MarkdownMessage({
               <button
                 type="button"
                 onClick={() => onSelectCitation?.(cit)}
-                aria-label={`Citation ${citIdx}: ${cit.documentName}, page ${cit.pageNumber}`}
                 className="inline-flex items-center rounded px-1.5 py-0.5 mx-0.5 text-[11px] font-medium bg-accent text-accent-foreground hover:opacity-80 transition-opacity cursor-pointer align-baseline tabular-nums"
                 title={`${cit.documentName} · p. ${cit.pageNumber}`}
               >
