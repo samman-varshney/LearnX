@@ -11,6 +11,7 @@ interface MarkdownMessageProps {
   content: string;
   citations?: SourceCitation[];
   onSelectCitation?: (citation: SourceCitation) => void;
+  isLoading?: boolean;
   className?: string;
 }
 
@@ -120,6 +121,7 @@ export function MarkdownMessage({
   content,
   citations = [],
   onSelectCitation,
+  isLoading = false,
   className,
 }: MarkdownMessageProps) {
   const citationMap = useMemo(() => {
@@ -136,6 +138,14 @@ export function MarkdownMessage({
   }, [citationMap]);
 
   const normalizedContent = useMemo(() => normalizeMathDelimiters(content), [content]);
+
+  if (isLoading) {
+    return (
+      <div className={cn('text-sm leading-relaxed text-muted-foreground', className)} role="status">
+        Preparing response...
+      </div>
+    );
+  }
 
   return (
     <div className={cn('text-sm leading-relaxed space-y-2.5 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0', className)}>
