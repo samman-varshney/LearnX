@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import {
   BarChart3,
@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
+import { cachedApiRequest } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { FolioIcon } from '@/components/brand/FolioIcon';
 import { LearnXLogo } from '@/components/brand/LearnXLogo';
@@ -40,8 +41,29 @@ export function Layout() {
   const { theme, toggleTheme } = useTheme();
   const { pathname, search } = useLocation();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [dueTopicCount, setDueTopicCount] = useState(0);
 
   const navItems = user?.role === 'admin' ? adminNavItems : studentNavItems;
+
+  useEffect(() => {
+    if (user?.role !== 'student') {
+      setDueTopicCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    cachedApiRequest<{ summary: { dueCount: number } }>('/api/revision')
+      .then((result) => {
+        if (!cancelled) setDueTopicCount(result.summary.dueCount);
+      })
+      .catch((err) => {
+        console.error('[navigation] Failed to load revision count:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, user?.role]);
 
   const renderSidebarBody = (onNavigate?: () => void) => (
     <>
@@ -73,6 +95,14 @@ export function Layout() {
               >
                 <Icon className="h-4 w-4 shrink-0" />
                 <span>{item.label}</span>
+                {item.to === '/revision' && dueTopicCount > 0 && (
+                  <span
+                    aria-label={`${dueTopicCount} topics due`}
+                    className="ml-auto min-w-5 rounded-full bg-primary px-1.5 py-0.5 text-center text-[10px] font-semibold leading-none text-primary-foreground tabular-nums"
+                  >
+                    {dueTopicCount > 99 ? '99+' : dueTopicCount}
+                  </span>
+                )}
               </Link>
             );
           })}

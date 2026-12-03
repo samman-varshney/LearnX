@@ -11,6 +11,7 @@ import subjectRoutes from './routes/subjects.js';
 import documentRoutes from './routes/documents.js';
 import topicRoutes from './routes/topics.js';
 import quizRoutes from './routes/quizzes.js';
+import revisionRoutes from './routes/revision.js';
 import tutorRoutes from './routes/tutor.js';
 
 export function createApp() {
@@ -43,6 +44,7 @@ export function createApp() {
   app.use('/api/documents', documentRoutes);
   app.use('/api/topics', topicRoutes);
   app.use('/api/quizzes', quizRoutes);
+  app.use('/api/revision', revisionRoutes);
   app.use('/api/tutor', tutorRoutes);
 
   app.use((err, _req, res, _next) => {
