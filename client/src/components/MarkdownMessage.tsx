@@ -12,6 +12,7 @@ interface MarkdownMessageProps {
   citations?: SourceCitation[];
   onSelectCitation?: (citation: SourceCitation) => void;
   isLoading?: boolean;
+  loadingText?: string;
   className?: string;
 }
 
@@ -122,6 +123,7 @@ export function MarkdownMessage({
   citations = [],
   onSelectCitation,
   isLoading = false,
+  loadingText = 'Preparing response...',
   className,
 }: MarkdownMessageProps) {
   const citationMap = useMemo(() => {
@@ -142,7 +144,7 @@ export function MarkdownMessage({
   if (isLoading) {
     return (
       <div className={cn('text-sm leading-relaxed text-muted-foreground', className)} role="status">
-        Preparing response...
+        {loadingText}
       </div>
     );
   }
