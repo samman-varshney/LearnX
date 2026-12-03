@@ -213,6 +213,7 @@ export function MarkdownMessage({
               <button
                 type="button"
                 onClick={() => onSelectCitation?.(cit)}
+                aria-label={`Citation ${citIdx}: ${cit.documentName}, page ${cit.pageNumber}`}
                 className="inline-flex items-center rounded px-1.5 py-0.5 mx-0.5 text-[11px] font-medium bg-accent text-accent-foreground hover:opacity-80 transition-opacity cursor-pointer align-baseline tabular-nums"
                 title={`${cit.documentName} · p. ${cit.pageNumber}`}
               >
