@@ -23,20 +23,17 @@ Copy `.env.example` to `.env` at the project root (or per service) and fill in:
 1. **AI Service (FastAPI):**
 
    ```powershell
-   cd d:\WebProjects\LearnX\ai-service
    .\.venv\Scripts\uvicorn app.main:app --port 8000 --reload
    ```
 
 2. **Product API (Express):**
 
    ```powershell
-   cd d:\WebProjects\LearnX\server
    npm.cmd run dev
    ```
 
 3. **Frontend (React + Vite):**
 
    ```powershell
-   cd d:\WebProjects\LearnX\client
    npm.cmd run dev
    ```
