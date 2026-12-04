@@ -1,17 +1,23 @@
 from unittest.mock import patch
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessageChunk
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import Runnable
 import pytest
+from app.main import app
 from app.services.citations import (
     extract_citation_indices,
     format_numbered_chunks,
     resolve_chunk_citation,
     resolve_text_citations,
 )
+from app.services.llm import BaseLLMProvider, LLMInvocationError, register_llm_provider
 from app.services.quiz_generator import (
     GeneratedMcqItem,
     GeneratedQuizPayload,
     generate_quiz_questions,
 )
-from app.services.rag_tutor import REFUSAL_MESSAGE, answer_tutor_query
+from app.services.rag_tutor import REFUSAL_MESSAGE, answer_tutor_query, stream_tutor_query
 from app.config import Settings
 
 
@@ -203,3 +209,179 @@ def test_quiz_generator_maps_integer_refs_deterministically():
     assert out["questions"][0]["citation"]["documentName"] == "OS_Notes.pdf"
     assert out["questions"][0]["citation"]["pageNumber"] == 4
     assert out["questions"][1]["citation"]["pageNumber"] == 5
+
+
+class _StreamingFakeChatModel(Runnable):
+    def __init__(self, chunks):
+        self._chunks = chunks
+
+    def invoke(self, input, config=None, **kwargs):
+        return self._chunks[-1]
+
+    def stream(self, input, config=None, **kwargs):
+        for item in self._chunks:
+            if isinstance(item, Exception):
+                raise item
+            yield item
+
+
+class _MockStreamingFallbackProvider(BaseLLMProvider):
+    provider_name = "mock-stream-fallback"
+
+    def __init__(self, app_settings: Settings, fail_mid_stream: bool = False):
+        super().__init__(app_settings)
+        self.called_models: list[str] = []
+        self.fail_mid_stream = fail_mid_stream
+
+    def is_configured(self) -> bool:
+        return True
+
+    def create_chat_model(self, model_name: str, *, temperature: float = 0.2, timeout: int = 20):
+        self.called_models.append(model_name)
+        if model_name == "primary-bad":
+            return _StreamingFakeChatModel([RuntimeError("Primary unavailable before first token")])
+        if self.fail_mid_stream:
+            return _StreamingFakeChatModel(
+                [AIMessageChunk(content="Partial "), RuntimeError("Connection dropped")]
+            )
+        return _StreamingFakeChatModel(
+            [
+                AIMessageChunk(content="FIFO "),
+                AIMessageChunk(content=[{"type": "text", "text": "suffers [1]."}]),
+            ]
+        )
+
+
+def test_stream_with_telemetry_falls_back_before_first_token_and_preserves_spaces():
+    cfg = Settings(
+        llm_provider="mock-stream-fallback",
+        llm_model="primary-bad",
+        llm_fallback_models=["secondary-good"],
+    )
+    provider = _MockStreamingFallbackProvider(cfg)
+    register_llm_provider("mock-stream-fallback", lambda _s: provider)
+
+    prompt = ChatPromptTemplate.from_messages([("human", "{question}")])
+    events = list(provider.stream_with_telemetry(prompt, {"question": "Explain FIFO"}))
+
+    assert provider.called_models == ["primary-bad", "secondary-good"]
+    deltas = [e["text"] for e in events if e["type"] == "delta"]
+    assert deltas == ["FIFO ", "suffers [1]."]
+    complete = events[-1]
+    assert complete["type"] == "complete"
+    assert complete["text"] == "FIFO suffers [1]."
+    assert complete["telemetry"]["status"] == "fallback_success"
+    assert complete["telemetry"]["fallback_count"] == 1
+
+
+def test_stream_with_telemetry_does_not_fallback_after_yielding_text():
+    cfg = Settings(
+        llm_provider="mock-stream-fallback",
+        llm_model="secondary-good",
+        llm_fallback_models=["tertiary"],
+    )
+    provider = _MockStreamingFallbackProvider(cfg, fail_mid_stream=True)
+    prompt = ChatPromptTemplate.from_messages([("human", "{question}")])
+
+    gen = provider.stream_with_telemetry(prompt, {"question": "Explain FIFO"})
+    first = next(gen)
+    assert first == {"type": "delta", "text": "Partial "}
+    with pytest.raises(LLMInvocationError, match="Stream interrupted"):
+        next(gen)
+    assert provider.called_models == ["secondary-good"]
+
+
+def test_stream_tutor_query_sse_endpoint_streams_deltas_and_citations():
+    cfg = Settings(
+        database_url="",
+        llm_provider="gemini",
+        llm_model="gemini-3.8-flash",
+        llm_api_key="test-key",
+        embedding_api_key="test-key",
+        rag_similarity_threshold=0.45,
+    )
+    fake_telemetry = {
+        "provider": "gemini",
+        "model": "gemini-3.8-flash",
+        "status": "success",
+        "fallback_count": 0,
+        "error_count": 0,
+        "prompt_tokens": 50,
+        "completion_tokens": 12,
+        "estimated_tokens": 62,
+        "is_token_estimated": False,
+        "duration_ms": 95,
+        "error_message": None,
+    }
+    fake_stream = iter(
+        [
+            {"type": "delta", "text": "FIFO can incur "},
+            {"type": "delta", "text": "more page faults [1]."},
+            {
+                "type": "complete",
+                "text": "FIFO can incur more page faults [1].",
+                "telemetry": fake_telemetry,
+            },
+        ]
+    )
+
+    client = TestClient(app)
+    with (
+        patch("app.services.rag_tutor.get_runtime_settings", return_value=(cfg, "env")),
+        patch("app.services.rag_tutor.embed_query", return_value=[0.1] * 768),
+        patch("app.services.rag_tutor._search_scoped_chunks", return_value=SAMPLE_CHUNKS),
+        patch("app.services.rag_tutor.log_ai_usage"),
+        patch("app.services.rag_tutor.stream_with_telemetry", return_value=fake_stream),
+        patch("app.main.settings.ai_service_key", "test-secret"),
+    ):
+        resp = client.post(
+            "/api/ai/tutor/query/stream",
+            headers={"X-Service-Key": "test-secret"},
+            json={
+                "user_id": "user-1",
+                "subject_id": "subj-1",
+                "query": "Why does Belady's anomaly happen?",
+            },
+        )
+
+    assert resp.status_code == 200
+    assert "text/event-stream" in resp.headers["content-type"]
+    body = resp.text
+    assert "event: status" in body
+    assert 'event: delta\ndata: {"text": "FIFO can incur "}' in body
+    assert 'event: delta\ndata: {"text": "more page faults [1]."}' in body
+    assert "event: done" in body
+    assert "OS_Notes.pdf" in body
+
+
+def test_stream_tutor_query_refuses_below_threshold():
+    low_chunks = [{**SAMPLE_CHUNKS[0], "similarity": 0.15}]
+    cfg = Settings(
+        database_url="",
+        llm_provider="gemini",
+        llm_api_key="test-key",
+        embedding_api_key="test-key",
+        rag_similarity_threshold=0.45,
+    )
+
+    with (
+        patch("app.services.rag_tutor.get_runtime_settings", return_value=(cfg, "env")),
+        patch("app.services.rag_tutor.embed_query", return_value=[0.1] * 768),
+        patch("app.services.rag_tutor._search_scoped_chunks", return_value=low_chunks),
+        patch("app.services.rag_tutor.log_ai_usage"),
+        patch("app.services.rag_tutor.stream_with_telemetry") as mock_stream,
+    ):
+        events = list(
+            stream_tutor_query(
+                user_id="user-1",
+                subject_id="subj-1",
+                query_text="Unrelated question",
+            )
+        )
+
+    mock_stream.assert_not_called()
+    assert events[0] == {"event": "status", "data": {"stage": "searching"}}
+    assert events[1] == {"event": "delta", "data": {"text": REFUSAL_MESSAGE}}
+    assert events[2]["event"] == "done"
+    assert events[2]["data"]["answeredFromNotes"] is False
+    assert events[2]["data"]["citations"] == []

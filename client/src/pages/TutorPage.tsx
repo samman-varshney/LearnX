@@ -13,6 +13,7 @@ import {
   cachedApiRequest,
   getCachedApiData,
   invalidateApiCache,
+  streamApiRequest,
   type PaginatedTopicsResponse,
   type QuotaInfo,
   type SourceCitation,
@@ -79,21 +80,61 @@ export function TutorPage() {
   const [loadingInit, setLoadingInit] = useState(!cachedSubjects);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
+  const [streamingContent, setStreamingContent] = useState('');
+  const [streamStage, setStreamStage] = useState<'searching' | 'generating'>('searching');
   const [threadsOpen, setThreadsOpen] = useState(false);
   const [activeCitation, setActiveCitation] = useState<SourceCitation | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const feedRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const deepLinkPendingRef = useRef(shouldStartNewThread);
   const sendingRef = useRef(false);
   const skipLoadSessionIdRef = useRef<string | null>(null);
   const lastLocationKeyRef = useRef(location.key);
+  const isNearBottomRef = useRef(true);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const wordQueueRef = useRef<string[]>([]);
+  const drainTimerRef = useRef<number | null>(null);
+  const streamDoneResolveRef = useRef<(() => void) | null>(null);
+
+  const stopWordDrain = useCallback(() => {
+    if (drainTimerRef.current !== null) {
+      window.clearInterval(drainTimerRef.current);
+      drainTimerRef.current = null;
+    }
+    wordQueueRef.current = [];
+    if (streamDoneResolveRef.current) {
+      const resolve = streamDoneResolveRef.current;
+      streamDoneResolveRef.current = null;
+      resolve();
+    }
+  }, []);
+
+  const cancelActiveStream = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    stopWordDrain();
+    sendingRef.current = false;
+    setSending(false);
+    setStreamingContent('');
+    setStreamStage('searching');
+  }, [stopWordDrain]);
+
+  useEffect(() => {
+    return () => {
+      cancelActiveStream();
+    };
+  }, [cancelActiveStream]);
 
   // Handle subsequent navigations to /tutor while component stays mounted
   useEffect(() => {
     if (lastLocationKeyRef.current === location.key) return;
     lastLocationKeyRef.current = location.key;
+    cancelActiveStream();
     skipLoadSessionIdRef.current = null;
     setError(null);
 
@@ -313,9 +354,18 @@ export function TutorPage() {
     };
   }, [activeSession?.id]);
 
+  const handleFeedScroll = useCallback(() => {
+    const el = feedRef.current;
+    if (!el) return;
+    isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  }, []);
+
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, sending]);
+    if (!isNearBottomRef.current) return;
+    messagesEndRef.current?.scrollIntoView({
+      behavior: sending && streamingContent ? 'auto' : 'smooth',
+    });
+  }, [messages, sending, streamingContent]);
 
   function getEffectiveScopePayload(): {
     scopeDocumentId: string | null;
@@ -382,6 +432,7 @@ export function TutorPage() {
   }
 
   function handleStartNewThread() {
+    cancelActiveStream();
     deepLinkPendingRef.current = false;
     skipLoadSessionIdRef.current = null;
     setActiveSession(null);
@@ -391,6 +442,7 @@ export function TutorPage() {
   }
 
   function handleSelectSession(sess: TutorSession) {
+    cancelActiveStream();
     deepLinkPendingRef.current = false;
     skipLoadSessionIdRef.current = null;
     setActiveSession(sess);
@@ -413,6 +465,9 @@ export function TutorPage() {
   async function handleDeleteSession(e: React.MouseEvent, sessionId: string) {
     e.stopPropagation();
     try {
+      if (activeSession?.id === sessionId) {
+        cancelActiveStream();
+      }
       await apiRequest(`/api/tutor/sessions/${sessionId}`, { method: 'DELETE' });
       invalidateApiCache('/api/tutor/sessions');
       const remaining = sessions.filter((s) => s.id !== sessionId);
@@ -424,6 +479,38 @@ export function TutorPage() {
       setError(err instanceof Error ? err.message : 'Failed to delete thread');
     }
   }
+
+  const startWordDrain = useCallback(() => {
+    if (drainTimerRef.current !== null) return;
+    drainTimerRef.current = window.setInterval(() => {
+      const queue = wordQueueRef.current;
+      if (queue.length === 0) {
+        window.clearInterval(drainTimerRef.current!);
+        drainTimerRef.current = null;
+        if (streamDoneResolveRef.current) {
+          const resolve = streamDoneResolveRef.current;
+          streamDoneResolveRef.current = null;
+          resolve();
+        }
+        return;
+      }
+
+      const batchSize =
+        queue.length > 200 ? 8 : queue.length > 90 ? 4 : queue.length > 35 ? 2 : 1;
+      const chunk = queue.splice(0, batchSize).join('');
+      setStreamingContent((prev) => prev + chunk);
+    }, 18);
+  }, []);
+
+  const waitForWordDrain = useCallback(() => {
+    if (wordQueueRef.current.length === 0 && drainTimerRef.current === null) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      streamDoneResolveRef.current = resolve;
+      startWordDrain();
+    });
+  }, [startWordDrain]);
 
   async function handleSend(e?: React.FormEvent) {
     e?.preventDefault();
@@ -440,9 +527,16 @@ export function TutorPage() {
       createdAt: new Date().toISOString(),
     };
 
+    stopWordDrain();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     deepLinkPendingRef.current = false;
+    isNearBottomRef.current = true;
     sendingRef.current = true;
     setSending(true);
+    setStreamingContent('');
+    setStreamStage('searching');
     setError(null);
     setInputText('');
     setMessages((prev) => [...prev, optimisticUserMessage]);
@@ -457,28 +551,54 @@ export function TutorPage() {
             subjectId: selectedSubjectId,
             ...scopePayload,
           }),
+          signal: controller.signal,
         });
         targetSession = created.session;
         skipLoadSessionIdRef.current = targetSession.id;
         setActiveSession(targetSession);
       }
 
-      const res = await apiRequest<{
+      const res = await streamApiRequest<{
         session: TutorSession;
         userMessage: TutorMessage;
         assistantMessage: TutorMessage;
         quota: QuotaInfo;
-      }>(`/api/tutor/sessions/${targetSession.id}/messages`, {
-        method: 'POST',
-        body: JSON.stringify({
-          content,
-          ...scopePayload,
-        }),
-      });
+      }>(
+        `/api/tutor/sessions/${targetSession.id}/messages/stream`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            content,
+            ...scopePayload,
+          }),
+          signal: controller.signal,
+        },
+        {
+          onStatus: (stage) => {
+            if (stage === 'generating' || stage === 'searching') {
+              setStreamStage(stage);
+            }
+          },
+          onDelta: (deltaText) => {
+            if (!deltaText) return;
+            const tokens = deltaText.match(/\S+\s*|\s+/g);
+            if (tokens && tokens.length > 0) {
+              wordQueueRef.current.push(...tokens);
+            } else {
+              wordQueueRef.current.push(deltaText);
+            }
+            startWordDrain();
+          },
+        }
+      );
+
+      await waitForWordDrain();
+      if (controller.signal.aborted) return;
 
       invalidateApiCache('/api/tutor/sessions');
       invalidateApiCache(`/api/tutor/sessions/${res.session.id}/messages`);
       skipLoadSessionIdRef.current = res.session.id;
+      setStreamingContent('');
       setActiveSession(res.session);
       setQuota(res.quota);
       setMessages((prev) => [
@@ -491,12 +611,18 @@ export function TutorPage() {
         return [res.session, ...without];
       });
     } catch (err) {
+      if (controller.signal.aborted) return;
+      stopWordDrain();
+      setStreamingContent('');
       setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
       setInputText((prev) => prev || content);
       setError(err instanceof Error ? err.message : 'Failed to get tutor response');
     } finally {
-      sendingRef.current = false;
-      setSending(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        sendingRef.current = false;
+        setSending(false);
+      }
     }
   }
 
@@ -600,6 +726,7 @@ export function TutorPage() {
           <select
             value={selectedSubjectId}
             onChange={(e) => {
+              cancelActiveStream();
               deepLinkPendingRef.current = false;
               setSelectedSubjectId(e.target.value);
               setScopeMode('all');
@@ -689,7 +816,11 @@ export function TutorPage() {
       </div>
 
       {/* Chat Feed (hidden scrollbar for clean look) */}
-      <div className="flex-1 overflow-y-auto scrollbar-none py-5 space-y-4">
+      <div
+        ref={feedRef}
+        onScroll={handleFeedScroll}
+        className="flex-1 overflow-y-auto scrollbar-none py-5 space-y-4"
+      >
         {loadingMessages ? (
           <div className="space-y-3">
             <div className="h-16 w-2/3 rounded-lg bg-secondary animate-pulse" />
@@ -737,10 +868,18 @@ export function TutorPage() {
         {sending && (
           <div className="flex items-end gap-2 justify-start">
             <FolioIcon className="h-6 w-6 mb-1" />
-            <div className="rounded-2xl rounded-bl-sm border border-border bg-card px-4 py-3 text-xs text-muted-foreground inline-flex items-center gap-2">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Searching your notes & verifying citations...
-            </div>
+            {streamingContent ? (
+              <div className="max-w-[92%] sm:max-w-[85%] rounded-2xl rounded-bl-sm border border-border bg-card text-card-foreground px-4 py-3">
+                <MarkdownMessage content={streamingContent} isStreaming />
+              </div>
+            ) : (
+              <div className="rounded-2xl rounded-bl-sm border border-border bg-card px-4 py-3 text-xs text-muted-foreground inline-flex items-center gap-2">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                {streamStage === 'generating'
+                  ? 'Generating grounded response...'
+                  : 'Searching your notes & verifying citations...'}
+              </div>
+            )}
           </div>
         )}
         <div ref={messagesEndRef} />

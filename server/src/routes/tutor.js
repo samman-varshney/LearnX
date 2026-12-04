@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { query, withTransaction } from '../config/db.js';
 import { requireAuth, requireStudent } from '../middleware/auth.js';
-import { queryTutorWithAi } from '../services/aiClient.js';
+import { queryTutorWithAi, streamTutorWithAi } from '../services/aiClient.js';
 import { enforceDailyQuota, getAiConfig, getDailyUsageCount } from '../services/governance.js';
 import { asyncHandler, httpError } from '../utils/http.js';
 
@@ -290,63 +290,149 @@ router.get(
   })
 );
 
+async function prepareTutorMessageRequest(req) {
+  const { sessionId } = req.params;
+  if (!UUID_REGEX.test(sessionId)) {
+    throw httpError(400, 'Invalid sessionId.');
+  }
+
+  const content = String(req.body?.content || '').trim();
+  if (!content) {
+    throw httpError(400, 'Message content cannot be empty.');
+  }
+  if (content.length > 15000) {
+    throw httpError(400, 'Message must be 15000 characters or fewer.');
+  }
+
+  const sessionRow = await fetchSessionById(sessionId, req.user.id);
+  if (!sessionRow) {
+    throw httpError(404, 'Tutor session not found.');
+  }
+
+  const quota = await enforceDailyQuota(req.user.id, 'tutor');
+
+  // Allow optional inline scope override if sent with the message
+  const hasInlineScope =
+    req.body?.scopeDocumentId !== undefined || req.body?.scopeTopicId !== undefined;
+
+  let effectiveScope;
+  if (hasInlineScope) {
+    effectiveScope = await resolveValidatedScope({
+      userId: req.user.id,
+      subjectId: sessionRow.subject_id,
+      scopeDocumentId: req.body?.scopeDocumentId ? String(req.body.scopeDocumentId).trim() : null,
+      scopeTopicId: req.body?.scopeTopicId ? String(req.body.scopeTopicId).trim() : null,
+    });
+  } else {
+    effectiveScope = {
+      scopeDocumentId: sessionRow.scope_document_id || null,
+      scopeTopicId: sessionRow.scope_topic_id || null,
+      pageStart: sessionRow.scope_page_start || null,
+      pageEnd: sessionRow.scope_page_end || null,
+    };
+  }
+
+  const historyRes = await query(
+    `SELECT role, content
+     FROM tutor_messages
+     WHERE session_id = $1
+     ORDER BY created_at DESC
+     LIMIT 6`,
+    [sessionId]
+  );
+  const history = historyRes.rows.reverse().map((r) => ({
+    role: r.role,
+    content: r.content,
+  }));
+
+  return {
+    sessionId,
+    content,
+    sessionRow,
+    quota,
+    hasInlineScope,
+    effectiveScope,
+    history,
+  };
+}
+
+async function persistTutorTurn({
+  sessionId,
+  userId,
+  sessionRow,
+  content,
+  aiRes,
+  effectiveScope,
+  hasInlineScope,
+  quota,
+}) {
+  const derivedTitle =
+    sessionRow.title === 'Study Doubt Session' && Number(sessionRow.message_count) === 0
+      ? content.replace(/\s+/g, ' ').slice(0, 60) + (content.length > 60 ? '...' : '')
+      : sessionRow.title;
+
+  const saved = await withTransaction(async (client) => {
+    if (hasInlineScope || derivedTitle !== sessionRow.title) {
+      await client.query(
+        `UPDATE tutor_sessions
+         SET title = $3,
+             scope_document_id = $4,
+             scope_topic_id = $5
+         WHERE id = $1 AND user_id = $2`,
+        [
+          sessionId,
+          userId,
+          derivedTitle,
+          effectiveScope.scopeDocumentId,
+          effectiveScope.scopeTopicId,
+        ]
+      );
+    }
+
+    const userInsert = await client.query(
+      `INSERT INTO tutor_messages (session_id, role, content, citations)
+       VALUES ($1, 'user', $2, '[]'::jsonb)
+       RETURNING *`,
+      [sessionId, content]
+    );
+
+    const assistantInsert = await client.query(
+      `INSERT INTO tutor_messages (session_id, role, content, citations)
+       VALUES ($1, 'assistant', $2, $3::jsonb)
+       RETURNING *`,
+      [sessionId, aiRes.answer || '', JSON.stringify(aiRes.citations || [])]
+    );
+
+    return {
+      userRow: userInsert.rows[0],
+      assistantRow: assistantInsert.rows[0],
+    };
+  });
+
+  const refreshedSession = await fetchSessionById(sessionId, userId);
+
+  return {
+    session: serializeSession(refreshedSession),
+    userMessage: serializeMessage(saved.userRow),
+    assistantMessage: serializeMessage(saved.assistantRow),
+    answeredFromNotes: Boolean(aiRes.answeredFromNotes),
+    quota: { used: quota.used + 1, limit: quota.limit },
+  };
+}
+
 // Send a student doubt and get a grounded RAG answer with verified citations
 router.post(
   '/sessions/:sessionId/messages',
   asyncHandler(async (req, res) => {
-    const { sessionId } = req.params;
-    if (!UUID_REGEX.test(sessionId)) {
-      throw httpError(400, 'Invalid sessionId.');
-    }
-
-    const content = String(req.body?.content || '').trim();
-    if (!content) {
-      throw httpError(400, 'Message content cannot be empty.');
-    }
-    if (content.length > 15000) {
-      throw httpError(400, 'Message must be 15000 characters or fewer.');
-    }
-
-    const sessionRow = await fetchSessionById(sessionId, req.user.id);
-    if (!sessionRow) {
-      throw httpError(404, 'Tutor session not found.');
-    }
-
-    const quota = await enforceDailyQuota(req.user.id, 'tutor');
-
-    // Allow optional inline scope override if sent with the message
-    const hasInlineScope =
-      req.body?.scopeDocumentId !== undefined || req.body?.scopeTopicId !== undefined;
-
-    let effectiveScope;
-    if (hasInlineScope) {
-      effectiveScope = await resolveValidatedScope({
-        userId: req.user.id,
-        subjectId: sessionRow.subject_id,
-        scopeDocumentId: req.body?.scopeDocumentId ? String(req.body.scopeDocumentId).trim() : null,
-        scopeTopicId: req.body?.scopeTopicId ? String(req.body.scopeTopicId).trim() : null,
-      });
-    } else {
-      effectiveScope = {
-        scopeDocumentId: sessionRow.scope_document_id || null,
-        scopeTopicId: sessionRow.scope_topic_id || null,
-        pageStart: sessionRow.scope_page_start || null,
-        pageEnd: sessionRow.scope_page_end || null,
-      };
-    }
-
-    const historyRes = await query(
-      `SELECT role, content
-       FROM tutor_messages
-       WHERE session_id = $1
-       ORDER BY created_at DESC
-       LIMIT 6`,
-      [sessionId]
-    );
-    const history = historyRes.rows.reverse().map((r) => ({
-      role: r.role,
-      content: r.content,
-    }));
+    const {
+      sessionId,
+      content,
+      sessionRow,
+      quota,
+      hasInlineScope,
+      effectiveScope,
+      history,
+    } = await prepareTutorMessageRequest(req);
 
     // Call FastAPI BEFORE persisting messages so failed AI calls don't consume daily quota
     const aiRes = await queryTutorWithAi({
@@ -359,58 +445,98 @@ router.post(
       history,
     });
 
-    const derivedTitle =
-      sessionRow.title === 'Study Doubt Session' && Number(sessionRow.message_count) === 0
-        ? content.replace(/\s+/g, ' ').slice(0, 60) + (content.length > 60 ? '...' : '')
-        : sessionRow.title;
+    const payload = await persistTutorTurn({
+      sessionId,
+      userId: req.user.id,
+      sessionRow,
+      content,
+      aiRes,
+      effectiveScope,
+      hasInlineScope,
+      quota,
+    });
 
-    const saved = await withTransaction(async (client) => {
-      if (hasInlineScope || derivedTitle !== sessionRow.title) {
-        await client.query(
-          `UPDATE tutor_sessions
-           SET title = $3,
-               scope_document_id = $4,
-               scope_topic_id = $5
-           WHERE id = $1 AND user_id = $2`,
-          [
-            sessionId,
-            req.user.id,
-            derivedTitle,
-            effectiveScope.scopeDocumentId,
-            effectiveScope.scopeTopicId,
-          ]
-        );
+    res.status(201).json(payload);
+  })
+);
+
+// Stream a student doubt answer word-by-word via Server-Sent Events (SSE)
+router.post(
+  '/sessions/:sessionId/messages/stream',
+  asyncHandler(async (req, res) => {
+    const {
+      sessionId,
+      content,
+      sessionRow,
+      quota,
+      hasInlineScope,
+      effectiveScope,
+      history,
+    } = await prepareTutorMessageRequest(req);
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const abortController = new AbortController();
+    const handleClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    res.on('close', handleClose);
+
+    const writeSse = (event, data) => {
+      if (!res.writableEnded && !abortController.signal.aborted) {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      }
+    };
+
+    try {
+      const aiRes = await streamTutorWithAi({
+        userId: req.user.id,
+        subjectId: sessionRow.subject_id,
+        query: content,
+        documentId: effectiveScope.scopeDocumentId,
+        pageStart: effectiveScope.pageStart,
+        pageEnd: effectiveScope.pageEnd,
+        history,
+        signal: abortController.signal,
+        onEvent: (event, data) => {
+          if (event === 'status' || event === 'delta') {
+            writeSse(event, data);
+          }
+        },
+      });
+
+      if (abortController.signal.aborted || res.writableEnded) {
+        return;
       }
 
-      const userInsert = await client.query(
-        `INSERT INTO tutor_messages (session_id, role, content, citations)
-         VALUES ($1, 'user', $2, '[]'::jsonb)
-         RETURNING *`,
-        [sessionId, content]
-      );
+      const payload = await persistTutorTurn({
+        sessionId,
+        userId: req.user.id,
+        sessionRow,
+        content,
+        aiRes,
+        effectiveScope,
+        hasInlineScope,
+        quota,
+      });
 
-      const assistantInsert = await client.query(
-        `INSERT INTO tutor_messages (session_id, role, content, citations)
-         VALUES ($1, 'assistant', $2, $3::jsonb)
-         RETURNING *`,
-        [sessionId, aiRes.answer || '', JSON.stringify(aiRes.citations || [])]
-      );
-
-      return {
-        userRow: userInsert.rows[0],
-        assistantRow: assistantInsert.rows[0],
-      };
-    });
-
-    const refreshedSession = await fetchSessionById(sessionId, req.user.id);
-
-    res.status(201).json({
-      session: serializeSession(refreshedSession),
-      userMessage: serializeMessage(saved.userRow),
-      assistantMessage: serializeMessage(saved.assistantRow),
-      answeredFromNotes: Boolean(aiRes.answeredFromNotes),
-      quota: { used: quota.used + 1, limit: quota.limit },
-    });
+      writeSse('done', payload);
+      res.end();
+    } catch (err) {
+      if (abortController.signal.aborted || res.writableEnded) {
+        return;
+      }
+      writeSse('error', { error: err.message || 'Failed to get tutor response' });
+      res.end();
+    } finally {
+      res.off('close', handleClose);
+    }
   })
 );
 

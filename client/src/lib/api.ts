@@ -63,6 +63,118 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   return data as T;
 }
 
+export interface StreamApiHandlers<TDone> {
+  onStatus?: (stage: string) => void;
+  onDelta?: (text: string) => void;
+  onDone?: (payload: TDone) => void;
+}
+
+function parseSseBlock(block: string): { event: string; data: unknown } | null {
+  const lines = block.split('\n');
+  let event = 'message';
+  const dataLines: string[] = [];
+
+  for (const line of lines) {
+    if (!line || line.startsWith(':')) continue;
+    const colonIdx = line.indexOf(':');
+    const field = colonIdx === -1 ? line : line.slice(0, colonIdx);
+    let value = colonIdx === -1 ? '' : line.slice(colonIdx + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+
+    if (field === 'event') {
+      event = value || 'message';
+    } else if (field === 'data') {
+      dataLines.push(value);
+    }
+  }
+
+  if (dataLines.length === 0) return null;
+  const raw = dataLines.join('\n');
+  try {
+    return { event, data: JSON.parse(raw) };
+  } catch {
+    return { event, data: { raw } };
+  }
+}
+
+export async function streamApiRequest<TDone>(
+  path: string,
+  options: RequestInit = {},
+  handlers: StreamApiHandlers<TDone> = {}
+): Promise<TDone> {
+  const token = getStoredToken();
+  const headers = new Headers(options.headers);
+
+  if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  headers.set('Accept', 'text/event-stream');
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  const res = await fetch(path, { ...options, headers });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  if (!res.body) {
+    throw new Error('Streaming response body is unavailable.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let donePayload: TDone | null = null;
+
+  const processBlock = (block: string) => {
+    const parsed = parseSseBlock(block);
+    if (!parsed) return;
+
+    const payload = (parsed.data ?? {}) as Record<string, unknown>;
+    if (parsed.event === 'error') {
+      throw new Error(
+        typeof payload.error === 'string' && payload.error
+          ? payload.error
+          : 'Failed to stream response'
+      );
+    }
+    if (parsed.event === 'status' && typeof payload.stage === 'string') {
+      handlers.onStatus?.(payload.stage);
+    } else if (parsed.event === 'delta' && typeof payload.text === 'string') {
+      handlers.onDelta?.(payload.text);
+    } else if (parsed.event === 'done') {
+      donePayload = parsed.data as TDone;
+      handlers.onDone?.(donePayload);
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+    let boundaryIdx = buffer.indexOf('\n\n');
+    while (boundaryIdx !== -1) {
+      const block = buffer.slice(0, boundaryIdx);
+      buffer = buffer.slice(boundaryIdx + 2);
+      processBlock(block);
+      boundaryIdx = buffer.indexOf('\n\n');
+    }
+  }
+
+  const trailing = (buffer + decoder.decode()).trim();
+  if (trailing) {
+    processBlock(trailing);
+  }
+
+  if (donePayload === null) {
+    throw new Error('Stream ended before receiving the final response.');
+  }
+  return donePayload;
+}
+
 /**
  * Cached GET helper with deduplication of concurrent identical requests.
  * Stores fresh data in an in-memory cache so navigating back renders instantaneously.

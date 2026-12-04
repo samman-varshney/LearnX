@@ -11,6 +11,7 @@ interface MarkdownMessageProps {
   content: string;
   citations?: SourceCitation[];
   onSelectCitation?: (citation: SourceCitation) => void;
+  isStreaming?: boolean;
   className?: string;
 }
 
@@ -120,6 +121,7 @@ export function MarkdownMessage({
   content,
   citations = [],
   onSelectCitation,
+  isStreaming = false,
   className,
 }: MarkdownMessageProps) {
   const citationMap = useMemo(() => {
@@ -224,6 +226,12 @@ export function MarkdownMessage({
       >
         {normalizedContent}
       </ReactMarkdown>
+      {isStreaming && (
+        <span
+          aria-hidden="true"
+          className="inline-block w-2 h-4 align-middle bg-foreground/70 rounded-[1px] animate-pulse"
+        />
+      )}
     </div>
   );
 }

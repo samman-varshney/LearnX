@@ -1,11 +1,13 @@
+import json
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from app.config import get_provider_readiness, settings
 from app.db import get_db_conn
 from app.services.ingest import ingest_pdf_document
 from app.services.llm import get_llm_provider
 from app.services.quiz_generator import generate_quiz_questions
-from app.services.rag_tutor import answer_tutor_query
+from app.services.rag_tutor import answer_tutor_query, stream_tutor_query
 from app.services.runtime_config import get_runtime_settings
 
 app = FastAPI(title="LearnX AI Service", version="1.0.0")
@@ -139,3 +141,37 @@ def tutor_query_endpoint(payload: TutorQueryRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Tutor query error: {exc}") from exc
+
+
+def _format_sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+@app.post("/api/ai/tutor/query/stream", dependencies=[Depends(verify_service_key)])
+def tutor_query_stream_endpoint(payload: TutorQueryRequest):
+    if not (payload.query or "").strip():
+        raise HTTPException(status_code=400, detail="Query text cannot be empty.")
+
+    history = [h.model_dump() for h in payload.history]
+
+    def event_stream():
+        for evt in stream_tutor_query(
+            user_id=payload.user_id,
+            subject_id=payload.subject_id,
+            query_text=payload.query,
+            document_id=payload.document_id,
+            page_start=payload.page_start,
+            page_end=payload.page_end,
+            history=history,
+        ):
+            yield _format_sse(evt["event"], evt["data"])
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

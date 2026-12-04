@@ -1,4 +1,5 @@
 import time
+from typing import Iterator
 from langchain_core.prompts import ChatPromptTemplate
 from app.db import get_db_conn
 from app.services.citations import format_numbered_chunks, resolve_text_citations
@@ -7,6 +8,7 @@ from app.services.llm import (
     LLMInvocationError,
     invoke_with_telemetry,
     is_llm_configured,
+    stream_with_telemetry,
 )
 from app.services.runtime_config import get_runtime_settings
 from app.services.usage_logger import estimate_tokens_from_texts, log_ai_usage
@@ -99,7 +101,31 @@ def _search_scoped_chunks(
     ]
 
 
-def answer_tutor_query(
+def _build_tutor_prompt() -> ChatPromptTemplate:
+    return ChatPromptTemplate.from_messages(
+        [
+            (
+                "system",
+                "You are LearnX AI Tutor, a calm, concise, strictly grounded study assistant.\n"
+                "Answer the student's question using ONLY the numbered study note excerpts below.\n"
+                "Rules:\n"
+                "1. Every factual statement must include an inline citation like [1] or [1][2] referring to the excerpt numbers.\n"
+                "2. Do NOT use outside knowledge, invent facts, or guess beyond what the excerpts state.\n"
+                "3. If the provided excerpts do not contain enough information to answer the question, state clearly that your uploaded notes in this scope do not cover it.\n"
+                "4. Keep the explanation structured, clear, and easy to study from.\n"
+                "5. If the student shares quiz question(s) with options and a marked correct answer, explain every question clearly and explain why the marked answer is correct based on the excerpts.",
+            ),
+            (
+                "human",
+                "Recent conversation context:\n{history_text}\n\n"
+                "Numbered Study Note Excerpts:\n{numbered_context}\n\n"
+                "Student Question: {question}",
+            ),
+        ]
+    )
+
+
+def _prepare_tutor_rag(
     *,
     user_id: str,
     subject_id: str,
@@ -109,7 +135,7 @@ def answer_tutor_query(
     page_end: int | None = None,
     history: list[dict] | None = None,
 ) -> dict:
-    """Run grounded pgvector RAG tutor query with similarity cutoff and deterministic citations."""
+    """Validate config, embed query, retrieve scoped chunks, and build prompt inputs."""
     cleaned_query = (query_text or "").strip()
     if not cleaned_query:
         raise ValueError("Query text cannot be empty.")
@@ -180,6 +206,55 @@ def answer_tutor_query(
 
     if not passing_chunks:
         return {
+            "runtime_cfg": runtime_cfg,
+            "passing_chunks": [],
+            "top_similarity": top_similarity,
+            "threshold": threshold,
+            "prompt": None,
+            "prompt_input": None,
+        }
+
+    return {
+        "runtime_cfg": runtime_cfg,
+        "passing_chunks": passing_chunks,
+        "top_similarity": top_similarity,
+        "threshold": threshold,
+        "prompt": _build_tutor_prompt(),
+        "prompt_input": {
+            "history_text": _format_history(history or []),
+            "numbered_context": format_numbered_chunks(passing_chunks),
+            "question": cleaned_query,
+        },
+    }
+
+
+def answer_tutor_query(
+    *,
+    user_id: str,
+    subject_id: str,
+    query_text: str,
+    document_id: str | None = None,
+    page_start: int | None = None,
+    page_end: int | None = None,
+    history: list[dict] | None = None,
+) -> dict:
+    """Run grounded pgvector RAG tutor query with similarity cutoff and deterministic citations."""
+    prep = _prepare_tutor_rag(
+        user_id=user_id,
+        subject_id=subject_id,
+        query_text=query_text,
+        document_id=document_id,
+        page_start=page_start,
+        page_end=page_end,
+        history=history,
+    )
+    passing_chunks = prep["passing_chunks"]
+    top_similarity = prep["top_similarity"]
+    threshold = prep["threshold"]
+    runtime_cfg = prep["runtime_cfg"]
+
+    if not passing_chunks:
+        return {
             "answer": REFUSAL_MESSAGE,
             "citations": [],
             "answeredFromNotes": False,
@@ -187,39 +262,10 @@ def answer_tutor_query(
             "threshold": threshold,
         }
 
-    numbered_context = format_numbered_chunks(passing_chunks)
-    history_text = _format_history(history or [])
-
-    prompt = ChatPromptTemplate.from_messages(
-        [
-            (
-                "system",
-                "You are LearnX AI Tutor, a calm, concise, strictly grounded study assistant.\n"
-                "Answer the student's question using ONLY the numbered study note excerpts below.\n"
-                "Rules:\n"
-                "1. Every factual statement must include an inline citation like [1] or [1][2] referring to the excerpt numbers.\n"
-                "2. Do NOT use outside knowledge, invent facts, or guess beyond what the excerpts state.\n"
-                "3. If the provided excerpts do not contain enough information to answer the question, state clearly that your uploaded notes in this scope do not cover it.\n"
-                "4. Keep the explanation structured, clear, and easy to study from.\n"
-                "5. If the student shares quiz question(s) with options and a marked correct answer, explain every question clearly and explain why the marked answer is correct based on the excerpts.",
-            ),
-            (
-                "human",
-                "Recent conversation context:\n{history_text}\n\n"
-                "Numbered Study Note Excerpts:\n{numbered_context}\n\n"
-                "Student Question: {question}",
-            ),
-        ]
-    )
-
     try:
         raw_msg, telemetry = invoke_with_telemetry(
-            prompt,
-            {
-                "history_text": history_text,
-                "numbered_context": numbered_context,
-                "question": cleaned_query,
-            },
+            prep["prompt"],
+            prep["prompt_input"],
             schema=None,
             temperature=0.15,
             app_settings=runtime_cfg,
@@ -262,3 +308,102 @@ def answer_tutor_query(
         "topSimilarity": round(top_similarity, 4),
         "threshold": threshold,
     }
+
+
+def stream_tutor_query(
+    *,
+    user_id: str,
+    subject_id: str,
+    query_text: str,
+    document_id: str | None = None,
+    page_start: int | None = None,
+    page_end: int | None = None,
+    history: list[dict] | None = None,
+) -> Iterator[dict]:
+    """Stream grounded pgvector RAG tutor response events (status, delta, done, error)."""
+    yield {"event": "status", "data": {"stage": "searching"}}
+
+    try:
+        prep = _prepare_tutor_rag(
+            user_id=user_id,
+            subject_id=subject_id,
+            query_text=query_text,
+            document_id=document_id,
+            page_start=page_start,
+            page_end=page_end,
+            history=history,
+        )
+    except Exception as exc:
+        yield {"event": "error", "data": {"error": str(exc)}}
+        return
+
+    passing_chunks = prep["passing_chunks"]
+    top_similarity = prep["top_similarity"]
+    threshold = prep["threshold"]
+    runtime_cfg = prep["runtime_cfg"]
+
+    if not passing_chunks:
+        yield {"event": "delta", "data": {"text": REFUSAL_MESSAGE}}
+        yield {
+            "event": "done",
+            "data": {
+                "answer": REFUSAL_MESSAGE,
+                "citations": [],
+                "answeredFromNotes": False,
+                "topSimilarity": round(top_similarity, 4),
+                "threshold": threshold,
+            },
+        }
+        return
+
+    yield {"event": "status", "data": {"stage": "generating"}}
+
+    try:
+        for item in stream_with_telemetry(
+            prep["prompt"],
+            prep["prompt_input"],
+            temperature=0.15,
+            app_settings=runtime_cfg,
+        ):
+            if item["type"] == "delta":
+                yield {"event": "delta", "data": {"text": item["text"]}}
+            elif item["type"] == "complete":
+                log_ai_usage(
+                    user_id=user_id,
+                    call_type="llm",
+                    feature="tutor",
+                    **item["telemetry"],
+                )
+                answer_text = str(item.get("text") or "").strip()
+                citations = resolve_text_citations(answer_text, passing_chunks)
+                yield {
+                    "event": "done",
+                    "data": {
+                        "answer": answer_text,
+                        "citations": citations,
+                        "answeredFromNotes": len(citations) > 0,
+                        "topSimilarity": round(top_similarity, 4),
+                        "threshold": threshold,
+                    },
+                }
+    except LLMInvocationError as exc:
+        log_ai_usage(
+            user_id=user_id,
+            call_type="llm",
+            feature="tutor",
+            **exc.telemetry,
+        )
+        yield {"event": "error", "data": {"error": f"Failed to generate tutor response: {exc}"}}
+    except Exception as exc:
+        log_ai_usage(
+            user_id=user_id,
+            call_type="llm",
+            feature="tutor",
+            provider=runtime_cfg.llm_provider,
+            model=runtime_cfg.llm_model,
+            status="error",
+            fallback_count=0,
+            error_count=1,
+            error_message=str(exc),
+        )
+        yield {"event": "error", "data": {"error": f"Failed to generate tutor response: {exc}"}}
